@@ -1,0 +1,446 @@
+/**
+ * Ports: the interfaces the core depends on. Nothing in `core` knows how these are implemented
+ * (HTTP to Discord, SQLite, in-memory maps); tests swap them for fakes.
+ */
+import type {
+  DiscordAuditLog,
+  DiscordChannel,
+  DiscordGuild,
+  DiscordMember,
+  DiscordMessage,
+  DiscordPartialGuild,
+  DiscordRole,
+  DiscordScheduledEvent,
+  DiscordUser,
+  GatewayBotInfo,
+} from './discord-types.ts';
+import type { Profile, RiskLevel, ToolDecision, ToolResult } from './types.ts';
+
+// ---------------------------------------------------------------------------
+// Small infrastructure ports
+// ---------------------------------------------------------------------------
+
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+export type LogFields = Record<string, unknown>;
+
+export interface Logger {
+  readonly level: LogLevel;
+  debug(message: string, fields?: LogFields): void;
+  info(message: string, fields?: LogFields): void;
+  warn(message: string, fields?: LogFields): void;
+  error(message: string, fields?: LogFields): void;
+  child(bindings: LogFields): Logger;
+}
+
+export interface Clock {
+  now(): Date;
+  /** Current time as an ISO 8601 string in UTC. */
+  nowIso(): string;
+}
+
+export interface IdGenerator {
+  newId(): string;
+}
+
+// ---------------------------------------------------------------------------
+// Discord REST port (the only way the core talks to Discord)
+// ---------------------------------------------------------------------------
+
+export interface EmbedInput {
+  title?: string;
+  description?: string;
+  url?: string;
+  color?: number;
+  fields?: { name: string; value: string; inline?: boolean }[];
+  author?: { name: string; url?: string };
+  footer?: { text: string };
+  thumbnail?: { url: string };
+  image?: { url: string };
+}
+
+/**
+ * Mirrors Discord's `allowed_mentions`. The policy layer decides what may be non-empty.
+ * `parse` and explicit `users`/`roles` targets are mutually exclusive: the policy may omit
+ * `parse` entirely when an explicit allow-list is present, so it is optional here.
+ */
+export interface AllowedMentions {
+  parse?: ('users' | 'everyone' | 'roles')[];
+  users?: string[];
+  roles?: string[];
+  repliedUser?: boolean;
+}
+
+export interface SendMessageParams {
+  channelId: string;
+  content?: string;
+  embeds?: EmbedInput[];
+  allowedMentions: AllowedMentions;
+  replyToMessageId?: string;
+}
+
+export type ChannelKind = 'text' | 'announcement' | 'voice' | 'stage' | 'forum' | 'category';
+
+export interface CreateChannelBody {
+  name: string;
+  type: ChannelKind;
+  topic?: string;
+  parentId?: string;
+  position?: number;
+  rateLimitPerUser?: number;
+  nsfw?: boolean;
+  userLimit?: number;
+  bitrate?: number;
+}
+
+export interface EditChannelBody {
+  name?: string;
+  topic?: string | null;
+  parentId?: string | null;
+  position?: number;
+  rateLimitPerUser?: number;
+  nsfw?: boolean;
+  userLimit?: number;
+  bitrate?: number;
+  /** Threads only. */
+  archived?: boolean;
+  /** Threads only. */
+  locked?: boolean;
+}
+
+export interface CreateRoleBody {
+  name: string;
+  /** Decimal bitfield string built from permission names by the core. */
+  permissions?: string;
+  color?: number;
+  hoist?: boolean;
+  mentionable?: boolean;
+}
+
+export interface EditRoleBody {
+  name?: string;
+  permissions?: string;
+  color?: number | null;
+  hoist?: boolean;
+  mentionable?: boolean;
+}
+
+export interface CreateScheduledEventBody {
+  name: string;
+  description?: string;
+  entityType: 1 | 2 | 3;
+  channelId?: string;
+  location?: string;
+  scheduledStartTime: string;
+  scheduledEndTime?: string;
+  privacyLevel?: 2;
+}
+
+export interface EditScheduledEventBody {
+  name?: string;
+  /** null clears the description. */
+  description?: string | null;
+  channelId?: string;
+  /** null clears an external location. */
+  location?: string | null;
+  scheduledStartTime?: string;
+  /** null removes the end time. */
+  scheduledEndTime?: string | null;
+  status?: 1 | 2 | 3 | 4;
+  entityType?: 1 | 2 | 3;
+}
+
+export interface DiscordRestPort {
+  getBotIdentity(): Promise<DiscordUser>;
+  getUser(userId: string): Promise<DiscordUser>;
+  listDmChannels(): Promise<DiscordChannel[]>;
+  createDm(recipientId: string): Promise<DiscordChannel>;
+  leaveGuild(guildId: string): Promise<void>;
+  pruneMembers(
+    guildId: string,
+    body: { days: number; includeRoles?: readonly string[]; reason?: string },
+  ): Promise<{ pruned: number }>;
+  bulkDeleteMessages(
+    channelId: string,
+    messageIds: readonly string[],
+    reason?: string,
+  ): Promise<void>;
+  deleteRole(guildId: string, roleId: string, reason?: string): Promise<void>;
+  crosspostMessage(channelId: string, messageId: string): Promise<DiscordMessage>;
+  followChannel(
+    sourceChannelId: string,
+    targetChannelId: string,
+    reason?: string,
+  ): Promise<{ webhook_id: string }>;
+  addReaction(channelId: string, messageId: string, emoji: string): Promise<void>;
+  removeReaction(channelId: string, messageId: string, emoji: string): Promise<void>;
+  listBotGuilds(params?: {
+    limit?: number;
+    before?: string;
+    after?: string;
+    withCounts?: boolean;
+  }): Promise<DiscordPartialGuild[]>;
+  getGuild(guildId: string, params?: { withCounts?: boolean }): Promise<DiscordGuild>;
+  getAuditLog(
+    guildId: string,
+    params: {
+      limit?: number;
+      userId?: string;
+      actionType?: number;
+      before?: string;
+      after?: string;
+    },
+  ): Promise<DiscordAuditLog>;
+  /** Computed guild-level permissions of a member, as a bitfield. */
+  getGuildMemberPermissions(guildId: string, userId: string): Promise<bigint>;
+  /** Computed permissions of a member in a channel (overwrites applied). */
+  getChannelMemberPermissions(channelId: string, userId: string): Promise<bigint>;
+
+  listGuildChannels(guildId: string): Promise<DiscordChannel[]>;
+  getChannel(channelId: string): Promise<DiscordChannel>;
+  createGuildChannel(
+    guildId: string,
+    body: CreateChannelBody,
+    reason?: string,
+  ): Promise<DiscordChannel>;
+  editChannel(channelId: string, body: EditChannelBody, reason?: string): Promise<DiscordChannel>;
+  deleteChannel(channelId: string, reason?: string): Promise<void>;
+
+  listMessages(
+    channelId: string,
+    params: { limit?: number; before?: string; after?: string; around?: string },
+  ): Promise<DiscordMessage[]>;
+  getMessage(channelId: string, messageId: string): Promise<DiscordMessage>;
+  sendMessage(params: SendMessageParams): Promise<DiscordMessage>;
+  editMessage(
+    channelId: string,
+    messageId: string,
+    body: { content?: string; embeds?: EmbedInput[] },
+  ): Promise<DiscordMessage>;
+  deleteMessage(channelId: string, messageId: string, reason?: string): Promise<void>;
+  createThread(params: {
+    channelId: string;
+    name: string;
+    messageId?: string;
+    type?: 10 | 11;
+    autoArchiveDuration?: 60 | 1440 | 4320 | 10080;
+    rateLimitPerUser?: number;
+  }): Promise<DiscordChannel>;
+  pinMessage(channelId: string, messageId: string): Promise<void>;
+
+  getGuildMember(guildId: string, userId: string): Promise<DiscordMember>;
+  listGuildMembers(
+    guildId: string,
+    params?: { limit?: number; after?: string },
+  ): Promise<DiscordMember[]>;
+  listGuildRoles(guildId: string): Promise<DiscordRole[]>;
+  createGuildRole(guildId: string, body: CreateRoleBody, reason?: string): Promise<DiscordRole>;
+  editGuildRole(
+    guildId: string,
+    roleId: string,
+    body: EditRoleBody,
+    reason?: string,
+  ): Promise<DiscordRole>;
+  addMemberRole(guildId: string, userId: string, roleId: string, reason?: string): Promise<void>;
+  removeMemberRole(guildId: string, userId: string, roleId: string, reason?: string): Promise<void>;
+  timeoutMember(
+    guildId: string,
+    userId: string,
+    untilIso: string | null,
+    reason?: string,
+  ): Promise<void>;
+  kickMember(guildId: string, userId: string, reason?: string): Promise<void>;
+  banMember(
+    guildId: string,
+    userId: string,
+    params?: { deleteMessageSeconds?: number; reason?: string },
+  ): Promise<void>;
+  unbanMember(guildId: string, userId: string): Promise<void>;
+
+  listScheduledEvents(
+    guildId: string,
+    params?: { withUserCount?: boolean },
+  ): Promise<DiscordScheduledEvent[]>;
+  createScheduledEvent(
+    guildId: string,
+    body: CreateScheduledEventBody,
+  ): Promise<DiscordScheduledEvent>;
+  editScheduledEvent(
+    guildId: string,
+    eventId: string,
+    body: EditScheduledEventBody,
+  ): Promise<DiscordScheduledEvent>;
+  deleteScheduledEvent(guildId: string, eventId: string): Promise<void>;
+
+  getGatewayBot(): Promise<GatewayBotInfo>;
+}
+
+// ---------------------------------------------------------------------------
+// Storage port
+// ---------------------------------------------------------------------------
+
+export type AnalyticsSource = 'app_interaction' | 'gateway_event' | 'discord_api';
+
+export interface GuildConfig {
+  guildId: string;
+  enabled: boolean;
+  profile: Profile;
+  allowedChannelIds: string[];
+  settings: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PrincipalPolicy {
+  principalId: string;
+  /** A guild id, or `*` for every guild. */
+  guildId: string | '*';
+  scopes: string[];
+  deniedTools: string[];
+  createdAt: string;
+  expiresAt: string | null;
+}
+
+export interface AuditEvent {
+  eventId: string;
+  occurredAt: string;
+  principalId: string;
+  toolName: string;
+  guildId: string | null;
+  resourceId: string | null;
+  riskLevel: RiskLevel;
+  decision: ToolDecision;
+  result: ToolResult;
+  discordStatus: number | null;
+  correlationId: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface AuditQueryFilter {
+  guildId?: string;
+  principalId?: string;
+  toolName?: string;
+  /** Only events at or after this ISO time. */
+  fromIso?: string;
+  limit: number;
+}
+
+export interface AnalyticsPointInput {
+  guildId: string;
+  /** UTC day as `YYYY-MM-DD`. */
+  dayUtc: string;
+  metricName: string;
+  source: AnalyticsSource;
+  value: number;
+  updatedAt: string;
+}
+
+export interface AnalyticsPoint extends AnalyticsPointInput {
+  guildId: string;
+  dayUtc: string;
+  metricName: string;
+  source: AnalyticsSource;
+  value: number;
+  updatedAt: string;
+}
+
+export type JobStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+/** The validated announcement stored with a job. Same rules as `discord_send_message`. */
+export interface AnnouncementPayload {
+  content: string;
+  embeds: EmbedInput[];
+  allowedMentions: AllowedMentions;
+}
+
+export interface AutomationJob {
+  jobId: string;
+  guildId: string;
+  channelId: string;
+  createdBy: string;
+  /** Credential kind and scopes of the creator, re-checked when the job runs. */
+  createdByKind: 'local' | 'static' | 'oidc';
+  createdByScopes: string[];
+  runAt: string;
+  status: JobStatus;
+  payload: AnnouncementPayload;
+  idempotencyKey: string;
+  attemptCount: number;
+  lastErrorCode: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
+
+export interface ApprovalRequest {
+  approvalId: string;
+  principalId: string;
+  toolName: string;
+  resourceFingerprint: string;
+  expiresAt: string;
+  status: ApprovalStatus;
+  createdAt: string;
+}
+
+export interface GuildConfigStore {
+  get(guildId: string): Promise<GuildConfig | null>;
+  list(): Promise<GuildConfig[]>;
+  upsert(config: GuildConfig): Promise<void>;
+}
+
+export interface PrincipalPolicyStore {
+  listForPrincipal(principalId: string): Promise<PrincipalPolicy[]>;
+  upsert(policy: PrincipalPolicy): Promise<void>;
+  delete(principalId: string, guildId: string | '*'): Promise<void>;
+}
+
+export interface AuditStore {
+  append(event: AuditEvent): Promise<void>;
+  query(filter: AuditQueryFilter): Promise<AuditEvent[]>;
+  /** Deletes events older than the cutoff; returns how many were removed. */
+  purgeBefore(cutoffIso: string): Promise<number>;
+}
+
+export interface AnalyticsStore {
+  /** Adds `value` to the (guild, day, metric, source) cell, creating it when missing. */
+  add(point: AnalyticsPointInput): Promise<void>;
+  /** Overwrites the cell (used for snapshots). */
+  set(point: AnalyticsPointInput): Promise<void>;
+  query(params: {
+    guildId: string;
+    fromDay: string;
+    toDay: string;
+    sources?: AnalyticsSource[];
+  }): Promise<AnalyticsPoint[]>;
+  purgeBefore(cutoffDay: string): Promise<number>;
+}
+
+export interface AutomationJobStore {
+  /** Inserts the job; a duplicate idempotency key is not an error and returns the existing job. */
+  insert(job: AutomationJob): Promise<{ inserted: boolean; job: AutomationJob }>;
+  get(jobId: string): Promise<AutomationJob | null>;
+  list(filter: { guildId?: string; status?: JobStatus; limit: number }): Promise<AutomationJob[]>;
+  update(job: AutomationJob): Promise<void>;
+  /** Atomically moves due `pending` jobs to `running` and returns them. */
+  claimDue(nowIso: string, limit: number): Promise<AutomationJob[]>;
+  purgeTerminalBefore(cutoffIso: string): Promise<number>;
+}
+
+export interface ApprovalStore {
+  insert(approval: ApprovalRequest): Promise<void>;
+  get(approvalId: string): Promise<ApprovalRequest | null>;
+  /** Transitions a `pending` approval; returns false when it was no longer pending. */
+  setStatus(approvalId: string, status: Exclude<ApprovalStatus, 'pending'>): Promise<boolean>;
+  purgeExpired(nowIso: string): Promise<number>;
+}
+
+export interface StoragePort {
+  readonly kind: 'memory' | 'sqlite';
+  readonly guildConfig: GuildConfigStore;
+  readonly principalPolicy: PrincipalPolicyStore;
+  readonly audit: AuditStore;
+  readonly analytics: AnalyticsStore;
+  readonly automationJobs: AutomationJobStore;
+  readonly approvals: ApprovalStore;
+  close(): Promise<void>;
+}

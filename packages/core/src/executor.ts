@@ -1,0 +1,488 @@
+/**
+ * The tool executor: the one place where every tool call passes the authorization chain,
+ * the confirmation gate and the Discord permission pre-flight before reaching a handler.
+ */
+import type {
+  Clock,
+  DiscordChannel,
+  DiscordRestPort,
+  FeatureFlag,
+  IdGenerator,
+  Logger,
+  Principal,
+  Profile,
+  StoragePort,
+  ToolDecision,
+  ToolEnvelope,
+  ToolInput,
+  ToolOutput,
+  ToolResult,
+  ToolSpec,
+} from '@discord-mcp/contracts';
+import { DiscordMcpError, toDiscordMcpError } from '@discord-mcp/contracts';
+import type { ConfirmationService, PolicyEngine } from '@discord-mcp/policy';
+import { hasScope, stableStringify } from '@discord-mcp/policy';
+import type { AuditService } from '@discord-mcp/audit';
+import type { AnalyticsService } from '@discord-mcp/analytics';
+import type { AutomationService } from '@discord-mcp/automation';
+import { runPermissionPreflight } from './permission-preflight.ts';
+
+export interface ToolContext {
+  readonly rest: DiscordRestPort;
+  readonly principal: Principal;
+  readonly guildId: string | null;
+  readonly channelId: string | null;
+  readonly profile: Profile;
+  readonly flags: Readonly<Record<FeatureFlag, boolean>>;
+  readonly messageContentEnabled: boolean;
+  readonly correlationId: string;
+  /** Fetched for channel-addressed tools, so handlers do not need a second lookup. */
+  readonly resolvedChannel: DiscordChannel | null;
+  readonly analytics: AnalyticsService;
+  readonly automation: AutomationService;
+  readonly policy: PolicyEngine;
+  readonly nowIso: string;
+  readonly botUserId: string | null;
+  readonly isChannelAllowed: (channelId: string) => boolean;
+}
+
+export type AnyHandler = (
+  input: Record<string, unknown>,
+  ctx: ToolContext,
+) => Promise<Record<string, unknown>>;
+
+export interface HandlerEntry {
+  readonly spec: ToolSpec;
+  readonly handler: AnyHandler;
+}
+
+/** Pairs a tool spec with its handler; the handler's input and output are checked against the spec. */
+export function defineHandler<S extends ToolSpec>(
+  spec: S,
+  handler: (input: ToolInput<S>, ctx: ToolContext) => Promise<ToolOutput<S>>,
+): HandlerEntry {
+  return { spec, handler: handler as unknown as AnyHandler };
+}
+
+export interface ExecutionResult {
+  readonly envelope: ToolEnvelope;
+  readonly isError: boolean;
+  readonly decision: ToolDecision;
+  readonly result: ToolResult;
+  readonly guildId: string | null;
+}
+
+export interface ExecutorDeps {
+  readonly handlers: readonly HandlerEntry[];
+  readonly policy: PolicyEngine;
+  readonly confirmations: ConfirmationService;
+  readonly audit: AuditService;
+  readonly analytics: AnalyticsService;
+  readonly automation: AutomationService;
+  readonly rest: DiscordRestPort;
+  readonly ids: IdGenerator;
+  readonly clock: Clock;
+  readonly logger: Logger;
+  readonly flags: Readonly<Record<FeatureFlag, boolean>>;
+  readonly storage: StoragePort;
+}
+
+/** Tools addressed by channel only: the guild is learned from the channel before the policy runs. */
+const CHANNEL_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  'discord_add_reaction',
+  'discord_bulk_delete_messages',
+  'discord_crosspost_message',
+  'discord_follow_announcement_channel',
+  'discord_remove_reaction',
+  'discord_get_channel',
+  'discord_edit_channel',
+  'discord_delete_channel',
+  'discord_list_messages',
+  'discord_get_message',
+  'discord_send_message',
+  'discord_edit_message',
+  'discord_delete_message',
+  'discord_create_thread',
+  'discord_pin_message',
+]);
+
+function describeAction(spec: ToolSpec, args: Record<string, unknown>): string {
+  const rest: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(args))
+    if (key !== 'confirmation_token') rest[key] = value;
+  return `${spec.title}: ${stableStringify(rest)}`;
+}
+
+function errorEnvelope(error: DiscordMcpError): { envelope: ToolEnvelope; status: number | null } {
+  const details = error.details as unknown as Record<string, unknown> | undefined;
+  const status = typeof details?.status === 'number' ? details.status : null;
+  return {
+    envelope: {
+      ok: false,
+      error: {
+        code: error.code,
+        message: error.message,
+        retryable: error.retryable,
+        ...(details ? { details } : {}),
+      },
+    },
+    status,
+  };
+}
+
+/** Discord's 401/403 failures mean the bot token cannot be trusted for identity purposes. */
+function isAuthShapedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as {
+    status?: unknown;
+    code?: unknown;
+    details?: unknown;
+  };
+  if (candidate.status === 401 || candidate.status === 403) return true;
+  if (
+    candidate.code === 'DISCORD_AUTH_INVALID' ||
+    candidate.code === 401 ||
+    candidate.code === 403
+  ) {
+    return true;
+  }
+  if (candidate.details && typeof candidate.details === 'object') {
+    const details = candidate.details as { status?: unknown };
+    if (details.status === 401 || details.status === 403) return true;
+  }
+  return false;
+}
+
+export class ToolExecutor {
+  private readonly handlers: Map<string, HandlerEntry>;
+  private readonly policy: PolicyEngine;
+  private readonly confirmations: ConfirmationService;
+  private readonly audit: AuditService;
+  private readonly analytics: AnalyticsService;
+  private readonly automation: AutomationService;
+  private readonly rest: DiscordRestPort;
+  private readonly ids: IdGenerator;
+  private readonly clock: Clock;
+  private readonly logger: Logger;
+  private readonly flags: Readonly<Record<FeatureFlag, boolean>>;
+  private readonly storage: StoragePort;
+  private botUserId: string | null = null;
+
+  constructor(deps: ExecutorDeps) {
+    this.handlers = new Map(deps.handlers.map((entry) => [entry.spec.name, entry]));
+    this.policy = deps.policy;
+    this.confirmations = deps.confirmations;
+    this.audit = deps.audit;
+    this.analytics = deps.analytics;
+    this.automation = deps.automation;
+    this.rest = deps.rest;
+    this.ids = deps.ids;
+    this.clock = deps.clock;
+    this.logger = deps.logger;
+    this.flags = deps.flags;
+    this.storage = deps.storage;
+  }
+
+  /** Every registered spec, in catalog (alphabetical) order. */
+  specs(): ToolSpec[] {
+    return [...this.handlers.values()]
+      .map((entry) => entry.spec)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /**
+   * Tools this deployment may *list*: feature flag, profile ceiling and (when supplied) caller
+   * scopes. This is a visibility filter only — `PolicyEngine.evaluate` and the executor remain the
+   * authorization boundary. Passing no scopes keeps the historical, scope-agnostic behavior.
+   */
+  listable(
+    profile: Profile,
+    profileRank: Readonly<Record<Profile, number>>,
+    scopes?: readonly string[],
+  ): ToolSpec[] {
+    return this.specs().filter((spec) => {
+      if (
+        spec.featureFlag &&
+        spec.featureFlag !== 'messageContent' &&
+        !this.flags[spec.featureFlag]
+      ) {
+        return false;
+      }
+      if (profileRank[spec.minProfile] > profileRank[profile]) return false;
+      if (
+        scopes !== undefined &&
+        !hasScope(scopes, spec.scopes, { allowWildcard: scopes.includes('*') })
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  /**
+   * Learns the bot id on first use and caches successes only. Failures are never cached: a later
+   * call may retry. A single immediate retry is allowed for transient (non-auth) failures.
+   */
+  private async ensureBotIdentity(): Promise<string> {
+    if (this.botUserId) return this.botUserId;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        this.botUserId = (await this.rest.getBotIdentity()).id;
+        return this.botUserId;
+      } catch (error) {
+        lastError = error;
+        // A rejected token is deterministic: do not spend the retry on it.
+        if (isAuthShapedError(error)) break;
+      }
+    }
+    const authFailure = isAuthShapedError(lastError);
+    const code = authFailure ? 'DISCORD_AUTH_INVALID' : 'DISCORD_API_UNAVAILABLE';
+    throw new DiscordMcpError(
+      code,
+      authFailure
+        ? 'Discord rejected the bot credentials, so the bot identity could not be verified.'
+        : 'Discord is unavailable, so the bot identity could not be verified.',
+      { cause: lastError, retryable: !authFailure },
+    );
+  }
+
+  async execute(
+    principal: Principal,
+    toolName: string,
+    rawArgs: Record<string, unknown>,
+  ): Promise<ExecutionResult> {
+    const correlationId = this.ids.newId();
+    const startedAt = this.clock.now().getTime();
+    const entry = this.handlers.get(toolName);
+    const notFound = (name: string): ExecutionResult => ({
+      envelope: {
+        ok: false,
+        error: { code: 'NOT_FOUND', message: `Unknown tool ${name}.`, retryable: false },
+      },
+      isError: true,
+      decision: 'denied',
+      result: 'rejected',
+      guildId: null,
+    });
+    if (!entry) return notFound(toolName);
+    const { spec } = entry;
+    let decision: ToolDecision = 'allowed';
+    let result: ToolResult = 'success';
+    let guildId: string | null = null;
+    let channelId: string | null = null;
+    let discordStatus: number | null = null;
+    let profile: Profile | null = null;
+    let envelope: ToolEnvelope;
+    let code: string | null = null;
+
+    try {
+      const parsed = spec.input.safeParse(rawArgs);
+      if (!parsed.success) {
+        const issues = parsed.error.issues
+          .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+          .join('; ');
+        throw new DiscordMcpError(
+          'VALIDATION_FAILED',
+          `Invalid arguments: ${issues.slice(0, 400)}`,
+        );
+      }
+      const args = parsed.data as Record<string, unknown>;
+      guildId = typeof args.guild_id === 'string' ? args.guild_id : null;
+      channelId = typeof args.channel_id === 'string' ? args.channel_id : null;
+
+      // Learn the guild of channel-addressed tools before any policy decision.
+      let resolvedChannel: DiscordChannel | null = null;
+      if (CHANNEL_ONLY_TOOLS.has(spec.name)) {
+        if (!channelId) throw new DiscordMcpError('VALIDATION_FAILED', 'channel_id is required.');
+        resolvedChannel = await this.rest.getChannel(channelId);
+        if (!resolvedChannel.guild_id) {
+          throw new DiscordMcpError(
+            'VALIDATION_FAILED',
+            'This channel is not inside a guild; DMs are not supported.',
+          );
+        }
+        guildId = resolvedChannel.guild_id;
+      } else if (spec.name === 'discord_schedule_announcement' && channelId && guildId) {
+        resolvedChannel = await this.rest.getChannel(channelId);
+        if (resolvedChannel.guild_id !== guildId) {
+          throw new DiscordMcpError(
+            'VALIDATION_FAILED',
+            'The channel belongs to a different guild than guild_id.',
+          );
+        }
+      }
+
+      const outcome = await this.policy.evaluate({ principal, tool: spec, guildId, channelId });
+      if (!outcome.ok) {
+        decision = 'denied';
+        throw new DiscordMcpError(outcome.code, outcome.message, { details: outcome.details });
+      }
+      profile = outcome.profile;
+
+      // Write paths need a verified bot identity before any state is touched. Fail here (and audit
+      // it as denied) rather than letting a handler skip checks because the id is unknown. Read
+      // tools never require it; they reuse a cached id only when one is already available.
+      let botUserId: string | null = this.botUserId;
+      if (spec.risk !== 'read') {
+        try {
+          botUserId = await this.ensureBotIdentity();
+        } catch (error) {
+          decision = 'denied';
+          throw error;
+        }
+      }
+
+      const ctx: ToolContext = {
+        rest: this.rest,
+        principal,
+        guildId,
+        channelId,
+        profile: outcome.profile,
+        flags: this.flags,
+        messageContentEnabled: this.flags.messageContent,
+        correlationId,
+        resolvedChannel,
+        analytics: this.analytics,
+        automation: this.automation,
+        policy: this.policy,
+        nowIso: this.clock.nowIso(),
+        botUserId,
+        isChannelAllowed: (id: string) => this.policy.isChannelAllowed(id, outcome.guildConfig),
+      };
+
+      if (spec.requiresConfirmation) {
+        const token =
+          typeof args.confirmation_token === 'string' ? args.confirmation_token : undefined;
+        if (!token) {
+          decision = 'approval_required';
+          result = 'rejected';
+          const challenge = await this.confirmations.issue(principal.id, spec.name, args);
+          envelope = {
+            ok: false,
+            error: {
+              code: 'CONFIRMATION_REQUIRED',
+              message:
+                `This action needs confirmation by a human. Show the action to the user, then call ${spec.name} ` +
+                'again with exactly the same arguments and confirmation_token set to the challenge token.',
+              retryable: false,
+              details: { tool: spec.name },
+            },
+            confirmation: {
+              token: challenge.token,
+              expires_at: challenge.expiresAt,
+              action: describeAction(spec, args),
+              arguments: args,
+            },
+          };
+          code = 'CONFIRMATION_REQUIRED';
+        } else {
+          const verdict = await this.confirmations.verify(principal.id, spec.name, args, token);
+          if (!verdict.ok) {
+            decision = 'denied';
+            throw new DiscordMcpError(verdict.code, verdict.message);
+          }
+        }
+        if (!token) {
+          await this.record(
+            spec,
+            principal,
+            decision,
+            result,
+            guildId,
+            channelId,
+            discordStatus,
+            correlationId,
+            startedAt,
+            profile,
+            code,
+          );
+          return { envelope: envelope!, isError: true, decision, result, guildId };
+        }
+      }
+
+      await runPermissionPreflight(spec, args, ctx);
+      const data = await entry.handler(args, ctx);
+      const valid = spec.output.safeParse(data);
+      if (!valid.success) {
+        this.logger.error('tool output failed validation', {
+          tool: spec.name,
+          correlation_id: correlationId,
+          issues: valid.error.issues.map((issue) => issue.path.join('.')),
+        });
+        throw new DiscordMcpError(
+          'INTERNAL',
+          'The tool produced an unexpected result; check the server logs with the correlation id.',
+        );
+      }
+      envelope = { ok: true, data: valid.data };
+    } catch (error) {
+      const mapped = toDiscordMcpError(error, {
+        code: 'INTERNAL',
+        message:
+          'Unexpected server error. Retry, and check the server logs with the correlation id.',
+        retryable: true,
+      });
+      if (decision === 'allowed') result = 'failed';
+      const mappedEnvelope = errorEnvelope(mapped);
+      envelope = mappedEnvelope.envelope;
+      discordStatus = mappedEnvelope.status;
+      this.logger.warn('tool call failed', {
+        tool: spec.name,
+        correlation_id: correlationId,
+        code: mapped.code,
+      });
+    }
+    code = envelope.ok ? null : (envelope.error?.code ?? null);
+    await this.record(
+      spec,
+      principal,
+      decision,
+      result,
+      guildId,
+      channelId,
+      discordStatus,
+      correlationId,
+      startedAt,
+      profile,
+      code,
+    );
+    return { envelope, isError: !envelope.ok, decision, result, guildId };
+  }
+
+  private async record(
+    spec: ToolSpec,
+    principal: Principal,
+    decision: ToolDecision,
+    result: ToolResult,
+    guildId: string | null,
+    channelId: string | null,
+    discordStatus: number | null,
+    correlationId: string,
+    startedAt: number,
+    profile: Profile | null,
+    code: string | null,
+  ): Promise<void> {
+    await this.audit.record({
+      principalId: principal.id,
+      toolName: spec.name,
+      guildId,
+      resourceId: channelId,
+      riskLevel: spec.risk,
+      decision,
+      result,
+      discordStatus,
+      correlationId,
+      metadata: {
+        profile,
+        channel_id: channelId,
+        code,
+        duration_ms: this.clock.now().getTime() - startedAt,
+      },
+    });
+    await this.analytics.recordToolCall(guildId, {
+      ok: result === 'success',
+      code: code ?? undefined,
+    });
+  }
+}

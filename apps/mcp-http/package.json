@@ -1,0 +1,11 @@
+{
+  "name": "@discord-mcp-app/mcp-http",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@discord-mcp/runtime": "^0.1.0",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.4.0"
+  }
+}

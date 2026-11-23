@@ -1,0 +1,72 @@
+# Runbook
+
+## Processes
+
+| Process | Start | Role |
+| --- | --- | --- |
+| stdio server | a local MCP client runs `node apps/mcp-stdio/dist/index.js` | one operator, logs on stderr, stdout is the protocol |
+| HTTP server | `node apps/mcp-http/dist/index.js` | many callers, bearer auth, scheduler tick, daily snapshots |
+| HTTP one-shot | `node apps/mcp-http/dist/index.js --run-due-jobs` | process due announcements once and exit (cron, systemd timer) |
+| Gateway worker | `node apps/discord-gateway/dist/index.js` (`ENABLE_GATEWAY=true`) | structural events for analytics, scheduler tick, daily snapshots |
+
+Run exactly one scheduler per storage file: either `HTTP_RUN_JOBS=true` in one HTTP process, or the one-shot command on a timer, or the Gateway worker. The claim query is transactional, so an overlap cannot post an announcement twice, but there is no reason to invite the contention.
+
+## Health and metrics
+
+- `GET /healthz` on the HTTP port returns `{"ok":true,...}` without authentication. It proves the process answers; it does not prove the Discord token works.
+- `GET /metrics` exposes Prometheus text (`http_requests_total`, job counters). Protect it at the proxy or bind it to a private interface.
+- A 401 from Discord appears as `DISCORD_AUTH_INVALID` on write calls, which abort before touching state because the bot identity could not be verified. Reads keep working. Regenerate the bot token, update the environment, restart. A Discord outage on the same path yields `DISCORD_API_UNAVAILABLE` instead.
+
+## Storage and migration
+
+`STORAGE_PATH` empty or `:memory:` keeps state in process memory (lost on restart). A file path enables SQLite with WAL mode. Migrations are applied automatically when the storage opens; `npm run storage:migrate -- /path/state.sqlite` applies them without starting a server. Back up the file with `sqlite3 state.sqlite ".backup backup.sqlite"` while the server runs or copy it while stopped (copy `-wal` and `-shm` as well, or stop first).
+
+Retention is enforced, not just configured. Every scheduler tick and every `--run-due-jobs` one-shot purges audit rows (`AUDIT_RETENTION_DAYS`, default 90), analytics (`ANALYTICS_RETENTION_DAYS`, default 365), automation jobs (the audit window) and approval requests (their own expiry). Retention is its own task with its own error handling, so a failed purge is logged without aborting due-job processing. Only the process that owns the scheduler runs retention — see the single-scheduler warning above.
+
+## Operating the allowlists
+
+1. `DISCORD_ALLOWED_GUILD_IDS` lists every guild the server may touch. Add a guild id before the community expects anything from it.
+2. `DISCORD_ALLOWED_CHANNEL_IDS` is optional; when set, only those channels are reachable, for reading and writing alike.
+3. `DISCORD_DEFAULT_PROFILE` is the ceiling. `read_only` for a first deployment; `community_ops` once trusted callers exist; `admin` only for moderators, and then prefer static tokens or OIDC with narrow scopes over the wildcard local operator.
+
+## Rotating a static token
+
+Edit the tokens file and restart the HTTP process. Tokens are compared in constant time and only their SHA-256 digest ever reaches logs or `AuthInfo`. Set `expiresAt` (ISO date) on tokens handed to short-lived integrations.
+
+## Incident notes
+
+- **Mass mention attempt**: the call fails with `MASS_MENTION_DENIED` and is audited as rejected. No message is sent.
+- **Unexpected write**: find the caller in the audit log (`guildId`, `principalId`, `toolName`, `decision`); confirmations are single-use, so a write implies the caller presented a valid token for exactly those arguments.
+- **Rate limits**: the REST client waits within `maxRateLimitWaitMs` (5 s) and otherwise returns `DISCORD_RATE_LIMITED` with `retryable: true`. Repeated limits mean the caller should slow down or the bot is shared with another workload.
+- **Missing permission**: `DISCORD_PERMISSION_MISSING` names the Discord permission bits that were absent. Fix the bot's role or channel overwrites; the server never escalates. Scheduled announcements run the same preflight at execution time and fail the job instead of posting.
+- **Bot identity unavailable**: writes fail with `DISCORD_AUTH_INVALID` (token rejected) or `DISCORD_API_UNAVAILABLE` (Discord unreachable); reads continue. Check the token and Discord's status, then restart.
+- **Follow refused**: `CHANNEL_NOT_ALLOWED` means the follow's target channel is outside the allowlist, even though the source announcement channel was allowed.
+- **Role deletion refused**: `FORBIDDEN` covers `@everyone` and integration-managed roles; a role at or above the bot's highest role fails as `DISCORD_PERMISSION_MISSING`.
+- **Scheduled job fails with `UNAUTHENTICATED`**: the creator could no longer be resolved by the deployment's principal lookup, so the job failed closed; the scopes captured at scheduling time are frozen and are not a credential source.
+- **Nothing is listed**: check `DISCORD_DEFAULT_PROFILE` (tools are filtered by profile) and the caller's MCP scopes, which now also filter `tools/list` for visibility. With OIDC, a token without `scope` yields no tools; the executor still authorizes every call.
+
+## Troubleshooting
+
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| Process exits with "Invalid configuration" | The listed variables are missing or malformed | Correct each line printed after the heading |
+| `MCP_AUTH_MODE=none is only allowed on a loopback host` | Binding `0.0.0.0` without auth | Use `static` or `oidc` |
+| Client gets 401 on every call | Missing or wrong `Authorization: Bearer` header | Check the token and the `MCP_STATIC_TOKENS` file |
+| Client gets 403 / 400 before MCP | `Host` or `Origin` not in the allowed list | Set `MCP_HTTP_PUBLIC_URL` and add the proxy hostname to `MCP_HTTP_ALLOWED_HOSTS`/`MCP_HTTP_ALLOWED_ORIGINS` |
+| `GUILD_NOT_ALLOWED` for a guild the bot is in | Guild id missing from the allowlist | Add the id and restart |
+| `CHANNEL_NOT_ALLOWED` | Channel allowlist set without the addressed channel, or without a follow's target channel | Add the channel or clear `DISCORD_ALLOWED_CHANNEL_IDS` |
+| `TOOL_DISABLED` | Profile ceiling below the tool's profile | Raise `DISCORD_DEFAULT_PROFILE` deliberately |
+| `FEATURE_DISABLED` | Moderation or member listing is off | `DISCORD_ENABLE_MODERATION=true` or `ENABLE_INTENT_GUILD_MEMBERS=true` |
+| Messages come back without content | Message content intent off in the portal or in config | Enable `ENABLE_INTENT_MESSAGE_CONTENT` and the privileged intent in the developer portal |
+| `FEATURE_DISABLED` on DM tools | Direct messages are off by default | `DISCORD_ENABLE_DIRECT_MESSAGES=true` (admin profile still required) |
+| Bulk delete fails on Discord's side | Messages older than 14 days | Split the cleanup or delete messages one by one |
+| Crosspost returns `VALIDATION_FAILED` | Not an announcement channel, or the message is not the bot's | Use an announcement channel and a message the bot posted |
+| Follow returns `DISCORD_PERMISSION_MISSING` | Bot lacks Manage Webhooks on the target channel | Grant the permission or pick another target |
+| Writes return `DISCORD_AUTH_INVALID` or `DISCORD_API_UNAVAILABLE` but reads work | Bot identity could not be verified (rejected token / Discord unreachable) | Fix the token or the network, then restart; the server does not retry a rejected token |
+| `FORBIDDEN` on `discord_delete_role` | `@everyone` or an integration-managed role | Pick a normal role; `@everyone` and managed roles are never deletable |
+| `DISCORD_PERMISSION_MISSING` on `discord_delete_role` | Role sits at or above the bot's highest role | Raise the bot's position or delete the role in Discord |
+| Tool visible in the catalog but missing from `tools/list` | Caller's MCP scopes filter visibility | Grant the scope or narrow the filter deliberately; the executor still authorizes calls |
+| `SCOPE_MISSING` from policy | A per-principal row limits scopes; `*` in a row no longer widens them | Narrow or remove the row |
+| Scheduled announcement fails with `UNAUTHENTICATED` | Creator could not be re-resolved at execution time | Restore the principal lookup entry; frozen scheduling-time scopes cannot substitute |
+| Scheduled announcement fails with `DISCORD_PERMISSION_MISSING` | Discord permission preflight failed at execution time | Fix the bot's permissions in the target guild/channel |
+| Process exits at startup with a `jwks_uri` error | OIDC discovery returned a non-HTTPS, malformed, non-string or cross-origin JWKS URL | Fix the identity provider's discovery document or set `MCP_OIDC_JWKS_URI` to a same-origin HTTPS URL |

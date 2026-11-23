@@ -1,0 +1,14 @@
+{
+  "name": "@discord-mcp/policy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "dependencies": {
+    "@discord-mcp/contracts": "^0.1.0",
+    "zod": "^4.6.7"
+  }
+}

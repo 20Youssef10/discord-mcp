@@ -1,0 +1,250 @@
+/** Background work: sending due announcements and taking daily member/presence snapshots. */
+import type {
+  AutomationJob,
+  Clock,
+  DiscordRestPort,
+  Logger,
+  Principal,
+} from '@discord-mcp/contracts';
+import { DiscordMcpError, sendMessage, toDiscordMcpError } from '@discord-mcp/contracts';
+import type { AutomationService } from '@discord-mcp/automation';
+import { MAX_ATTEMPTS } from '@discord-mcp/automation';
+import { checkMentions } from '@discord-mcp/policy';
+import type { PolicyEngine } from '@discord-mcp/policy';
+import type { AuditService } from '@discord-mcp/audit';
+import type { AnalyticsService } from '@discord-mcp/analytics';
+import { dayKey } from '@discord-mcp/analytics';
+import { runPermissionPreflight } from './permission-preflight.ts';
+
+export interface RunnerDeps {
+  readonly automation: AutomationService;
+  readonly policy: PolicyEngine;
+  readonly rest: DiscordRestPort;
+  readonly analytics: AnalyticsService;
+  readonly audit: AuditService;
+  readonly logger: Logger;
+  readonly clock: Clock;
+  /**
+   * Optional live principal lookup. Creator scopes are frozen when a job is scheduled; there is no
+   * built-in credential store to re-authenticate against. When a deployment supplies this hook, a
+   * job whose creator can no longer be resolved fails closed instead of posting.
+   */
+  readonly resolvePrincipal?: (principalId: string) => Promise<Principal | null>;
+}
+
+export interface RunSummary {
+  readonly claimed: number;
+  readonly succeeded: number;
+  readonly failed: number;
+  readonly retried: number;
+}
+
+/**
+ * Sends due announcements. Each job is re-authorized at execution time against the current policy,
+ * guild/channel allowlists and the bot's Discord permissions. There is no live credential source to
+ * re-authenticate the creator against: the scopes captured at scheduling time are frozen, so a
+ * supplied `resolvePrincipal` hook is consulted and a creator that cannot be resolved fails closed.
+ */
+export class AutomationRunner {
+  private readonly deps: RunnerDeps;
+
+  constructor(deps: RunnerDeps) {
+    this.deps = deps;
+  }
+
+  async runDueJobs(limit = 20): Promise<RunSummary> {
+    const jobs = await this.deps.automation.claimDue(limit);
+    const summary = { claimed: jobs.length, succeeded: 0, failed: 0, retried: 0 };
+    // The bot identity is stable for a run: learn it once and share it with every job's preflight.
+    let botUserId: string | null = null;
+    if (jobs.length > 0) {
+      try {
+        botUserId = (await this.deps.rest.getBotIdentity()).id;
+      } catch (error) {
+        this.deps.logger.warn('could not verify the bot identity for this run', { error });
+      }
+    }
+    for (const job of jobs) {
+      try {
+        const outcome = await this.runJob(job, botUserId);
+        summary[outcome] += 1;
+      } catch (error) {
+        this.deps.logger.error('job crashed', { job_id: job.jobId, error });
+        summary.failed += 1;
+      }
+    }
+    return summary;
+  }
+
+  private async record(
+    job: AutomationJob,
+    decision: 'allowed' | 'denied',
+    result: 'success' | 'failed',
+    code: string | null,
+  ) {
+    await this.deps.audit.record({
+      principalId: job.createdBy,
+      toolName: 'discord_schedule_announcement',
+      guildId: job.guildId,
+      resourceId: job.channelId,
+      riskLevel: 'write',
+      decision,
+      result,
+      correlationId: `job:${job.jobId}`,
+      metadata: { job_id: job.jobId, attempt: job.attemptCount, code },
+    });
+  }
+
+  private async runJob(
+    job: AutomationJob,
+    botUserId: string | null,
+  ): Promise<'succeeded' | 'failed' | 'retried'> {
+    const { policy, rest, automation, analytics } = this.deps;
+    let principal: Principal = {
+      id: job.createdBy,
+      kind: job.createdByKind,
+      scopes: job.createdByScopes,
+    };
+    // Frozen creator scopes cannot be re-authenticated without a live credential source. If the
+    // deployment supplies one, re-resolve the creator and fail closed when it is gone.
+    if (this.deps.resolvePrincipal) {
+      const current = await this.deps.resolvePrincipal(job.createdBy);
+      if (!current || current.scopes.length === 0) {
+        await automation.markFailed(job, 'UNAUTHENTICATED');
+        await analytics.recordJob(job.guildId, 'failed');
+        await this.record(job, 'denied', 'failed', 'UNAUTHENTICATED');
+        return 'failed';
+      }
+      principal = current;
+    }
+    const outcome = await policy.evaluate({
+      principal,
+      tool: sendMessage,
+      guildId: job.guildId,
+      channelId: job.channelId,
+    });
+    if (!outcome.ok) {
+      await automation.markFailed(job, outcome.code);
+      await analytics.recordJob(job.guildId, 'failed');
+      await this.record(job, 'denied', 'failed', outcome.code);
+      return 'failed';
+    }
+    const mentions = job.payload.allowedMentions;
+    const verdict = checkMentions(
+      {
+        content: job.payload.content,
+        embeds: job.payload.embeds,
+        allowedMentions: {
+          parse: mentions.parse,
+          users: mentions.users,
+          roles: mentions.roles,
+          repliedUser: mentions.repliedUser,
+        },
+      },
+      policy.massMentionMode,
+    );
+    if (!verdict.ok) {
+      await automation.markFailed(job, 'MASS_MENTION_DENIED');
+      await analytics.recordJob(job.guildId, 'failed');
+      await this.record(job, 'denied', 'failed', 'MASS_MENTION_DENIED');
+      return 'failed';
+    }
+    // Background jobs have no interactive caller to surface a 403 to: verify the bot's Discord
+    // permissions before sending and fail the job instead of posting.
+    if (!botUserId) {
+      await automation.markFailed(job, 'DISCORD_PERMISSION_MISSING');
+      await analytics.recordJob(job.guildId, 'failed');
+      await this.record(job, 'denied', 'failed', 'DISCORD_PERMISSION_MISSING');
+      return 'failed';
+    }
+    try {
+      await runPermissionPreflight(
+        sendMessage,
+        { channel_id: job.channelId, embeds: job.payload.embeds },
+        {
+          rest,
+          botUserId,
+          guildId: job.guildId,
+          channelId: job.channelId,
+          resolvedChannel: null,
+        },
+      );
+    } catch (error) {
+      const mapped = toDiscordMcpError(error, {
+        code: 'DISCORD_PERMISSION_MISSING',
+        message: 'The bot lacks the Discord permissions needed to send this announcement.',
+      });
+      await automation.markFailed(job, mapped.code);
+      await analytics.recordJob(job.guildId, 'failed');
+      await this.record(job, 'denied', 'failed', mapped.code);
+      return 'failed';
+    }
+    try {
+      await rest.sendMessage({
+        channelId: job.channelId,
+        content: job.payload.content || undefined,
+        embeds: job.payload.embeds,
+        allowedMentions: verdict.allowedMentions,
+      });
+      await automation.markSucceeded(job);
+      await analytics.recordJob(job.guildId, 'succeeded');
+      await analytics.recordMessageSent(job.guildId);
+      await this.record(job, 'allowed', 'success', null);
+      return 'succeeded';
+    } catch (error) {
+      const mapped = toDiscordMcpError(error, {
+        code: 'INTERNAL',
+        message: 'Unexpected error while sending.',
+        retryable: true,
+      });
+      if (mapped.retryable && job.attemptCount < MAX_ATTEMPTS) {
+        await automation.scheduleRetry(job, mapped.code, 30_000 * 2 ** (job.attemptCount - 1));
+        await this.record(job, 'allowed', 'failed', mapped.code);
+        return 'retried';
+      }
+      await automation.markFailed(job, mapped.code);
+      await analytics.recordJob(job.guildId, 'failed');
+      await this.record(job, 'allowed', 'failed', mapped.code);
+      return 'failed';
+    }
+  }
+}
+
+/** Records one member/presence snapshot per guild per UTC day. */
+export class DailySnapshots {
+  private readonly rest: DiscordRestPort;
+  private readonly analytics: AnalyticsService;
+  private readonly logger: Logger;
+  private readonly clock: Clock;
+  private lastDay: string | null = null;
+
+  constructor(deps: Pick<RunnerDeps, 'rest' | 'analytics' | 'logger' | 'clock'>) {
+    this.rest = deps.rest;
+    this.analytics = deps.analytics;
+    this.logger = deps.logger;
+    this.clock = deps.clock;
+  }
+
+  /** Runs at most once per UTC day; returns the number of guilds sampled (0 when skipped). */
+  async runIfDue(guildIds: readonly string[]): Promise<number> {
+    const today = dayKey(this.clock.now());
+    if (this.lastDay === today) return 0;
+    let sampled = 0;
+    for (const guildId of guildIds) {
+      try {
+        await this.analytics.snapshotFromGuild(
+          await this.rest.getGuild(guildId, { withCounts: true }),
+        );
+        sampled += 1;
+      } catch (error) {
+        this.logger.warn('daily snapshot failed', { guild_id: guildId, error });
+      }
+    }
+    // Only advance the day when at least one guild was sampled (or there was nothing to sample).
+    // A total failure must be retried on the next tick instead of being silently skipped.
+    if (sampled > 0 || guildIds.length === 0) this.lastDay = today;
+    return sampled;
+  }
+}
+
+export { DiscordMcpError };

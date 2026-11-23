@@ -1,0 +1,9 @@
+{
+  "name": "@discord-mcp-app/discord-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@discord-mcp/runtime": "^0.1.0"
+  }
+}
