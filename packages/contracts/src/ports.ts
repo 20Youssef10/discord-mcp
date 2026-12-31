@@ -214,14 +214,14 @@ export interface DiscordRestPort {
   editMessage(
     channelId: string,
     messageId: string,
-    body: { content?: string; embeds?: EmbedInput[] },
+    body: { content?: string; embeds?: EmbedInput[]; allowedMentions?: AllowedMentions },
   ): Promise<DiscordMessage>;
   deleteMessage(channelId: string, messageId: string, reason?: string): Promise<void>;
   createThread(params: {
     channelId: string;
     name: string;
     messageId?: string;
-    type?: 10 | 11;
+    type?: 10 | 11 | 12;
     autoArchiveDuration?: 60 | 1440 | 4320 | 10080;
     rateLimitPerUser?: number;
   }): Promise<DiscordChannel>;
@@ -334,14 +334,7 @@ export interface AnalyticsPointInput {
   updatedAt: string;
 }
 
-export interface AnalyticsPoint extends AnalyticsPointInput {
-  guildId: string;
-  dayUtc: string;
-  metricName: string;
-  source: AnalyticsSource;
-  value: number;
-  updatedAt: string;
-}
+export type AnalyticsPoint = AnalyticsPointInput;
 
 export type JobStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
@@ -412,6 +405,8 @@ export interface AnalyticsStore {
     toDay: string;
     sources?: AnalyticsSource[];
   }): Promise<AnalyticsPoint[]>;
+  /** Writes several cells together, atomically where the adapter supports transactions. */
+  setMany(points: readonly AnalyticsPointInput[]): Promise<void>;
   purgeBefore(cutoffDay: string): Promise<number>;
 }
 
@@ -420,9 +415,12 @@ export interface AutomationJobStore {
   insert(job: AutomationJob): Promise<{ inserted: boolean; job: AutomationJob }>;
   get(jobId: string): Promise<AutomationJob | null>;
   list(filter: { guildId?: string; status?: JobStatus; limit: number }): Promise<AutomationJob[]>;
-  update(job: AutomationJob): Promise<void>;
+  /** Updates the job; when `options.ifStatus` is given, only updates a row currently in that status. */
+  update(job: AutomationJob, options?: { ifStatus?: JobStatus }): Promise<boolean>;
   /** Atomically moves due `pending` jobs to `running` and returns them. */
   claimDue(nowIso: string, limit: number): Promise<AutomationJob[]>;
+  /** Atomically moves a `pending` job to `cancelled`; returns null when it was not pending. */
+  cancelPending(jobId: string, updatedAt: string): Promise<AutomationJob | null>;
   purgeTerminalBefore(cutoffIso: string): Promise<number>;
 }
 
@@ -431,6 +429,8 @@ export interface ApprovalStore {
   get(approvalId: string): Promise<ApprovalRequest | null>;
   /** Transitions a `pending` approval; returns false when it was no longer pending. */
   setStatus(approvalId: string, status: Exclude<ApprovalStatus, 'pending'>): Promise<boolean>;
+  /** Atomically approves a pending, unexpired approval; false when used, expired or missing. */
+  consume(approvalId: string, nowIso: string): Promise<boolean>;
   purgeExpired(nowIso: string): Promise<number>;
 }
 

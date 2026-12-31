@@ -87,7 +87,7 @@ describe('scope-filtered tools/list', () => {
       profile: READ_ONLY,
       logger: h.logger,
     });
-    expect(listable).toHaveBeenCalledWith(READ_ONLY, PROFILE_RANK, narrow.scopes);
+    expect(listable).toHaveBeenCalledWith(READ_ONLY, PROFILE_RANK, narrow.scopes, narrow.kind);
     await server.close();
     await h.storage.close();
   });

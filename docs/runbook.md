@@ -14,7 +14,7 @@ Run exactly one scheduler per storage file: either `HTTP_RUN_JOBS=true` in one H
 ## Health and metrics
 
 - `GET /healthz` on the HTTP port returns `{"ok":true,...}` without authentication. It proves the process answers; it does not prove the Discord token works.
-- `GET /metrics` exposes Prometheus text (`http_requests_total`, job counters). Protect it at the proxy or bind it to a private interface.
+- `GET /metrics` exposes Prometheus text (`http_requests_total`, job counters). When `MCP_AUTH_MODE` is `static` or `oidc`, `/metrics` requires a valid bearer token like `/mcp`; in `none` mode it is local-only on the loopback interface. Protect it at the proxy as well if desired.
 - A 401 from Discord appears as `DISCORD_AUTH_INVALID` on write calls, which abort before touching state because the bot identity could not be verified. Reads keep working. Regenerate the bot token, update the environment, restart. A Discord outage on the same path yields `DISCORD_API_UNAVAILABLE` instead.
 
 ## Storage and migration
@@ -27,7 +27,7 @@ Retention is enforced, not just configured. Every scheduler tick and every `--ru
 
 1. `DISCORD_ALLOWED_GUILD_IDS` lists every guild the server may touch. Add a guild id before the community expects anything from it.
 2. `DISCORD_ALLOWED_CHANNEL_IDS` is optional; when set, only those channels are reachable, for reading and writing alike.
-3. `DISCORD_DEFAULT_PROFILE` is the ceiling. `read_only` for a first deployment; `community_ops` once trusted callers exist; `admin` only for moderators, and then prefer static tokens or OIDC with narrow scopes over the wildcard local operator.
+3. `DISCORD_DEFAULT_PROFILE` is a hard ceiling; a stored `guild_config.profile` row can only lower it. Use `read_only` for a first deployment; `community_ops` once trusted callers exist; `admin` only for moderators, and then prefer static tokens or OIDC with narrow scopes over the wildcard local operator.
 
 ## Rotating a static token
 

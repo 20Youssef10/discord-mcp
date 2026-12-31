@@ -195,6 +195,10 @@ function pointFromRow(row: Row): AnalyticsPoint {
 }
 
 const isTerminal = (status: string): boolean => status !== 'pending' && status !== 'running';
+/** Soft caps keep long-lived in-memory adapters bounded when retention never runs. */
+const MAX_MEMORY_POINTS = 100_000;
+const MAX_MEMORY_JOBS = 10_000;
+const MAX_MEMORY_APPROVALS = 10_000;
 const jobKey = (job: { guildId: string; idempotencyKey: string }): string =>
   `${job.guildId}\u0000${job.idempotencyKey}`;
 const policyKey = (principalId: string, guildId: string): string =>
@@ -275,9 +279,15 @@ class MemoryStorage implements StoragePort {
       const key = pointKey(point);
       const previous = this.points.get(key);
       this.points.set(key, { ...point, value: (previous?.value ?? 0) + point.value });
+      this.trimPoints();
     },
     set: async (point: AnalyticsPointInput) => {
       this.points.set(pointKey(point), { ...point });
+      this.trimPoints();
+    },
+    setMany: async (points) => {
+      for (const point of points) this.points.set(pointKey(point), { ...point });
+      this.trimPoints();
     },
     query: async (params) =>
       structuredClone(
@@ -301,6 +311,21 @@ class MemoryStorage implements StoragePort {
     },
   };
 
+  private trimPoints(): void {
+    while (this.points.size > MAX_MEMORY_POINTS) {
+      let oldestKey: string | null = null;
+      let oldestAt = '';
+      for (const [key, point] of this.points) {
+        if (oldestKey === null || point.updatedAt < oldestAt) {
+          oldestKey = key;
+          oldestAt = point.updatedAt;
+        }
+      }
+      if (oldestKey === null) break;
+      this.points.delete(oldestKey);
+    }
+  }
+
   readonly automationJobs: AutomationJobStore = {
     insert: async (job) => {
       const key = jobKey(job);
@@ -311,6 +336,7 @@ class MemoryStorage implements StoragePort {
       }
       this.jobs.set(job.jobId, structuredClone(job));
       this.jobsByKey.set(key, job.jobId);
+      this.trimJobs();
       return { inserted: true, job: structuredClone(job) };
     },
     get: async (jobId) => structuredClone(this.jobs.get(jobId) ?? null),
@@ -325,8 +351,11 @@ class MemoryStorage implements StoragePort {
           .sort((a, b) => a.runAt.localeCompare(b.runAt))
           .slice(0, filter.limit),
       ),
-    update: async (job) => {
+    update: async (job, options) => {
+      const existing = this.jobs.get(job.jobId);
+      if (options?.ifStatus && existing?.status !== options.ifStatus) return false;
       this.jobs.set(job.jobId, structuredClone(job));
+      return true;
     },
     claimDue: async (nowIso, limit) => {
       const due = [...this.jobs.values()]
@@ -346,6 +375,13 @@ class MemoryStorage implements StoragePort {
       }
       return claimed;
     },
+    cancelPending: async (jobId, updatedAt) => {
+      const job = this.jobs.get(jobId);
+      if (!job || job.status !== 'pending') return null;
+      const updated: AutomationJob = { ...job, status: 'cancelled', updatedAt };
+      this.jobs.set(jobId, updated);
+      return structuredClone(updated);
+    },
     purgeTerminalBefore: async (cutoffIso) => {
       let removed = 0;
       for (const [key, job] of this.jobs) {
@@ -359,15 +395,45 @@ class MemoryStorage implements StoragePort {
     },
   };
 
+  private trimJobs(): void {
+    while (this.jobs.size > MAX_MEMORY_JOBS) {
+      let oldestKey: string | null = null;
+      let oldestAt = '';
+      for (const [key, job] of this.jobs) {
+        if (oldestKey === null || job.updatedAt < oldestAt) {
+          oldestKey = key;
+          oldestAt = job.updatedAt;
+        }
+      }
+      if (oldestKey === null) break;
+      const removed = this.jobs.get(oldestKey);
+      this.jobs.delete(oldestKey);
+      if (removed) this.jobsByKey.delete(jobKey(removed));
+    }
+  }
+
   readonly approvals: StoragePort['approvals'] = {
     insert: async (approval) => {
       this.approvalRows.set(approval.approvalId, structuredClone(approval));
+      while (this.approvalRows.size > MAX_MEMORY_APPROVALS) {
+        const oldest = [...this.approvalRows.values()].sort((a, b) =>
+          a.createdAt.localeCompare(b.createdAt),
+        )[0];
+        if (!oldest) break;
+        this.approvalRows.delete(oldest.approvalId);
+      }
     },
     get: async (approvalId) => structuredClone(this.approvalRows.get(approvalId) ?? null),
     setStatus: async (approvalId, status) => {
       const approval = this.approvalRows.get(approvalId);
       if (!approval || approval.status !== 'pending') return false;
       this.approvalRows.set(approvalId, { ...approval, status });
+      return true;
+    },
+    consume: async (approvalId, nowIso) => {
+      const approval = this.approvalRows.get(approvalId);
+      if (!approval || approval.status !== 'pending' || approval.expiresAt <= nowIso) return false;
+      this.approvalRows.set(approvalId, { ...approval, status: 'approved' });
       return true;
     },
     purgeExpired: async (nowIso) => {
@@ -434,7 +500,11 @@ function applyMigrations(db: SqliteDatabase): string[] {
       db.exec('COMMIT');
       applied.push(migration.name);
     } catch (error) {
-      db.exec('ROLLBACK');
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // SQLite may have rolled the transaction back already; keep the original error.
+      }
       throw error;
     }
   }
@@ -604,17 +674,49 @@ class SqliteStorage implements StoragePort {
         point.updatedAt,
       );
     },
-    query: async (params) =>
-      this.rows(
+    setMany: async (points) => {
+      if (points.length === 0) return;
+      this.db.exec('BEGIN');
+      try {
+        for (const point of points) {
+          this.run(
+            `INSERT INTO analytics_point (guild_id, day_utc, metric_name, source, value, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(guild_id, day_utc, metric_name, source)
+             DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+            point.guildId,
+            point.dayUtc,
+            point.metricName,
+            point.source,
+            point.value,
+            point.updatedAt,
+          );
+        }
+        this.db.exec('COMMIT');
+      } catch (error) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch {
+          // Transaction may already be closed; surface the original error.
+        }
+        throw error;
+      }
+    },
+    query: async (params) => {
+      const sources =
+        params.sources ?? (['app_interaction', 'gateway_event', 'discord_api'] as const);
+      if (sources.length === 0) return [];
+      return this.rows(
         `SELECT * FROM analytics_point
          WHERE guild_id = ? AND day_utc >= ? AND day_utc <= ?
-           AND source IN (${(params.sources ?? (['app_interaction', 'gateway_event', 'discord_api'] as const)).map(() => '?').join(',')})
+           AND source IN (${sources.map(() => '?').join(',')})
          ORDER BY day_utc, metric_name`,
         params.guildId,
         params.fromDay,
         params.toDay,
-        ...(params.sources ?? (['app_interaction', 'gateway_event', 'discord_api'] as const)),
-      ).map(pointFromRow),
+        ...sources,
+      ).map(pointFromRow);
+    },
     purgeBefore: async (cutoffDay) =>
       this.run('DELETE FROM analytics_point WHERE day_utc < ?', cutoffDay),
   };
@@ -669,8 +771,22 @@ class SqliteStorage implements StoragePort {
         ...params,
       ).map(jobFromRow);
     },
-    update: async (job) => {
-      this.run(
+    update: async (job, options) => {
+      if (options?.ifStatus) {
+        const changes = this.run(
+          `UPDATE automation_job SET status = ?, run_at = ?, attempt_count = ?, last_error_code = ?, updated_at = ?
+           WHERE job_id = ? AND status = ?`,
+          job.status,
+          job.runAt,
+          job.attemptCount,
+          job.lastErrorCode,
+          job.updatedAt,
+          job.jobId,
+          options.ifStatus,
+        );
+        return changes > 0;
+      }
+      const changes = this.run(
         `UPDATE automation_job SET status = ?, run_at = ?, attempt_count = ?, last_error_code = ?, updated_at = ?
          WHERE job_id = ?`,
         job.status,
@@ -680,6 +796,7 @@ class SqliteStorage implements StoragePort {
         job.updatedAt,
         job.jobId,
       );
+      return changes > 0;
     },
     claimDue: async (nowIso, limit) => {
       this.db.exec('BEGIN IMMEDIATE');
@@ -696,11 +813,25 @@ class SqliteStorage implements StoragePort {
           limit,
         );
         this.db.exec('COMMIT');
-        return rows.map(jobFromRow);
+        return rows.map(jobFromRow).sort((a, b) => a.runAt.localeCompare(b.runAt));
       } catch (error) {
-        this.db.exec('ROLLBACK');
+        try {
+          this.db.exec('ROLLBACK');
+        } catch {
+          // Transaction may already be closed; surface the original error.
+        }
         throw error;
       }
+    },
+    cancelPending: async (jobId, updatedAt) => {
+      const changes = this.run(
+        "UPDATE automation_job SET status = 'cancelled', updated_at = ? WHERE job_id = ? AND status = 'pending'",
+        updatedAt,
+        jobId,
+      );
+      if (changes === 0) return null;
+      const row = this.row('SELECT * FROM automation_job WHERE job_id = ?', jobId);
+      return row ? jobFromRow(row) : null;
     },
     purgeTerminalBefore: async (cutoffIso) =>
       this.run(
@@ -732,6 +863,12 @@ class SqliteStorage implements StoragePort {
         "UPDATE approval_request SET status = ? WHERE approval_id = ? AND status = 'pending'",
         status,
         approvalId,
+      ) > 0,
+    consume: async (approvalId, nowIso) =>
+      this.run(
+        "UPDATE approval_request SET status = 'approved' WHERE approval_id = ? AND status = 'pending' AND expires_at > ?",
+        approvalId,
+        nowIso,
       ) > 0,
     purgeExpired: async (nowIso) =>
       this.run('DELETE FROM approval_request WHERE expires_at < ?', nowIso),

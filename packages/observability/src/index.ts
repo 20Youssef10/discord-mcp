@@ -40,7 +40,11 @@ export function redactText(text: string): string {
 }
 
 /** Redacts an arbitrary value: secret keys, secret-shaped strings, oversized structures. */
-export function redactValue(value: unknown, depth = 0): unknown {
+export function redactValue(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>(),
+): unknown {
   if (value === null || value === undefined) return value;
   const type = typeof value;
   if (type === 'string') return redactText(value as string);
@@ -48,20 +52,28 @@ export function redactValue(value: unknown, depth = 0): unknown {
   if (type === 'bigint') return (value as bigint).toString();
   if (type === 'function' || type === 'symbol') return undefined;
   if (value instanceof Error) {
+    if (seen.has(value)) return '[circular]';
+    seen.add(value);
     const record: Record<string, unknown> = {
       name: value.name,
       message: redactText(value.message),
     };
     if ('code' in value) record.code = String((value as { code: unknown }).code);
-    if (value.cause !== undefined) record.cause = redactValue(value.cause, depth + 1);
+    if (value.cause !== undefined) record.cause = redactValue(value.cause, depth + 1, seen);
     return record;
   }
   if (depth >= MAX_DEPTH) return '[truncated]';
-  if (Array.isArray(value)) return value.slice(0, 50).map((item) => redactValue(item, depth + 1));
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return '[circular]';
+    seen.add(value);
+    return value.slice(0, 50).map((item) => redactValue(item, depth + 1, seen));
+  }
   if (type === 'object') {
+    if (seen.has(value as object)) return '[circular]';
+    seen.add(value as object);
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = SECRET_KEY.test(key) ? '[REDACTED]' : redactValue(item, depth + 1);
+      out[key] = SECRET_KEY.test(key) ? '[REDACTED]' : redactValue(item, depth + 1, seen);
     }
     return out;
   }
@@ -196,7 +208,11 @@ export class RandomIds implements IdGenerator {
   }
 }
 
-/** Metrics collected in memory and rendered as Prometheus text exposition format. */
+/**
+ * Metrics collected in memory and rendered as Prometheus text exposition format.
+ * The label contract is bounded: callers must only use low-cardinality label values (for example
+ * outcome names or stable error codes), never guild IDs, user IDs, tool arguments or free text.
+ */
 export class MetricsRegistry {
   private readonly cells = new Map<string, { labels: Record<string, string>; value: number }>();
 

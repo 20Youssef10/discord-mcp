@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@discord-mcp/runtime": "^0.1.0"
+    "@discord-mcp/runtime": "^0.1.0",
+    "@discord-mcp/discord-gateway": "^0.1.0",
+    "@discord-mcp/observability": "^0.1.0"
   }
 }

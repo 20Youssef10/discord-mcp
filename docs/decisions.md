@@ -4,7 +4,7 @@ Short records of the choices that are not obvious from the code. Each one states
 
 ## 1. Platform neutrality instead of a specific host
 
-The first draft of the blueprint targeted a serverless edge runtime. The server is now plain Node.js (22.13+) with three entry points (stdio, Streamable HTTP, Gateway worker), `node:http` for the HTTP transport, `node:sqlite` for storage and in-memory storage as a zero-dependency fallback. Nothing depends on a vendor API, a container shape or a managed database. The price is that operators run their own process, and that persistence is a local SQLite file rather than a replicated store.
+The first draft of the blueprint targeted a serverless edge runtime. The server is now plain Node.js (22.18+) with three entry points (stdio, Streamable HTTP, Gateway worker), `node:http` for the HTTP transport, `node:sqlite` for storage and in-memory storage as a zero-dependency fallback. Nothing depends on a vendor API, a container shape or a managed database. The price is that operators run their own process, and that persistence is a local SQLite file rather than a replicated store.
 
 ## 2. MCP TypeScript SDK v2 with stateless Streamable HTTP
 
@@ -28,7 +28,7 @@ Messages containing `@everyone`, `@here` or more than a handful of role mentions
 
 ## 7. No raw proxy tool
 
-The blueprint's "http_request" style escape hatch was dropped. A generic proxy would make the whole authorization chain meaningless because it could reach any Discord route. Each of the 37 tools exposes only the fields it needs.
+The blueprint's "http_request" style escape hatch was dropped. A generic proxy would make the whole authorization chain meaningless because it could reach any Discord route. Each of the 50 tools exposes only the fields it needs.
 
 ## 8. Audit without content
 
@@ -94,8 +94,10 @@ The price is one extra Discord lookup on the first write and hard failure while 
 
 `parse` and explicit `users`/`roles` cannot coexist in a Discord payload. The policy decides the
 semantics and the REST serializer drops `parse` when explicit ids are present; the port type marks
-it optional. In deny mode the emitted object is exactly `{ parse: ['users'], replied_user: false }`.
-This preserves the mass-mention gate without sending payloads Discord rejects.
+it optional. In deny mode the emitted object is exactly `{ parse: ['users'], replied_user: false }`
+when no explicit user list is supplied, and keeps a caller's explicit `users` list (still with
+`replied_user: false`) instead of widening it to every user. This preserves the mass-mention gate
+without sending payloads Discord rejects.
 
 ## 18. Retention actually runs on the scheduler
 

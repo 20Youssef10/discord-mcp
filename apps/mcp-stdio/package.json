@@ -5,6 +5,8 @@
   "type": "module",
   "dependencies": {
     "@discord-mcp/runtime": "^0.1.0",
+    "@discord-mcp/mcp": "^0.1.0",
+    "@discord-mcp/observability": "^0.1.0",
     "@modelcontextprotocol/server": "^2.4.0"
   }
 }

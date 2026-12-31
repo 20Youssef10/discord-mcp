@@ -18,15 +18,15 @@ export const GATEWAY_CLOSE_CODES: Readonly<Record<number, string>> = {
   4003: 'Not authenticated',
   4004: 'Authentication failed',
   4005: 'Already authenticated',
-  4006: 'Invalid session (sequence)',
+  4006: 'Invalid seq',
   4007: 'Rate limited',
   4008: 'Session timed out',
   4009: 'Invalid session',
   4010: 'Invalid shard',
   4011: 'Sharding required',
-  4012: 'Invalid gateway version',
+  4012: 'Invalid API version',
   4013: 'Invalid intent(s)',
-  4014: 'Disconnected',
+  4014: 'Disallowed intent(s)',
 };
 
 const FATAL_CODES: ReadonlySet<number> = new Set([4004, 4010, 4011, 4012, 4013, 4014]);
@@ -82,7 +82,9 @@ export class GatewayClient {
   private socket: GatewaySocket | null = null;
   private seq: number | null = null;
   private sessionId: string | null = null;
+  private resumeUrl: string | null = null;
   private heartbeat: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatAcked = true;
   private stopped = true;
   private attempts = 0;
 
@@ -148,7 +150,11 @@ export class GatewayClient {
       void (async () => {
         try {
           const info = await this.rest.getGatewayBot();
-          const socket = this.socketFactory(`${info.url}?v=${GATEWAY_VERSION}&encoding=json`);
+          const baseUrl =
+            this.sessionId !== null && this.seq !== null && this.resumeUrl
+              ? this.resumeUrl
+              : info.url;
+          const socket = this.socketFactory(`${baseUrl}?v=${GATEWAY_VERSION}&encoding=json`);
           this.socket = socket;
           socket.addEventListener('message', (event) => this.onMessage(socket, String(event.data)));
           socket.addEventListener('close', (event) => {
@@ -178,14 +184,32 @@ export class GatewayClient {
     }
   }
 
+  private sendHeartbeat(socket: GatewaySocket): void {
+    if (this.socket !== socket) return;
+    if (!this.heartbeatAcked) {
+      this.logger.warn('gateway heartbeat not acknowledged; reconnecting');
+      this.closeSocket(4000, 'heartbeat timeout');
+      return;
+    }
+    this.heartbeatAcked = false;
+    try {
+      socket.send(JSON.stringify({ op: 1, d: this.seq }));
+    } catch {
+      this.logger.warn('gateway heartbeat send failed; reconnecting');
+      this.closeSocket(4000, 'heartbeat send failed');
+    }
+  }
+
   private identify(socket: GatewaySocket, interval: number): void {
-    const beat = () => socket.send(JSON.stringify({ op: 1, d: this.seq }));
     this.clearHeartbeat();
+    this.heartbeatAcked = true;
     // First heartbeat is jittered so reconnecting clients do not fire together.
     this.heartbeat = setTimeout(
       () => {
-        beat();
-        this.heartbeat = setInterval(beat, interval);
+        this.sendHeartbeat(socket);
+        if (this.socket === socket) {
+          this.heartbeat = setInterval(() => this.sendHeartbeat(socket), interval);
+        }
       },
       Math.floor(Math.random() * interval),
     );
@@ -218,23 +242,34 @@ export class GatewayClient {
       return;
     }
     if (typeof payload.s === 'number') this.seq = payload.s;
-    const data = (payload.d ?? {}) as Record<string, unknown>;
+    const data = (payload.d !== null && typeof payload.d === 'object' ? payload.d : {}) as Record<
+      string,
+      unknown
+    >;
     switch (payload.op) {
       case 10: {
         const interval = Number(data.heartbeat_interval ?? 45_000);
         this.identify(socket, Number.isFinite(interval) ? interval : 45_000);
         break;
       }
+      case 1:
+        // The gateway can request an immediate heartbeat.
+        this.sendHeartbeat(socket);
+        break;
       case 7:
         this.logger.info('gateway requested a reconnect');
         this.closeSocket(4000, 'reconnect requested');
         break;
       case 9:
-        if ((data as unknown) !== true) {
+        if (payload.d !== true) {
           this.sessionId = null;
           this.seq = null;
+          this.resumeUrl = null;
         }
         this.closeSocket(4000, 'invalid session');
+        break;
+      case 11:
+        this.heartbeatAcked = true;
         break;
       case 0:
         this.dispatch(payload.t, data);
@@ -257,8 +292,16 @@ export class GatewayClient {
     if (event === 'READY') {
       const user = (data.user ?? {}) as { id?: string };
       this.sessionId = typeof data.session_id === 'string' ? data.session_id : null;
+      this.resumeUrl = typeof data.resume_gateway_url === 'string' ? data.resume_gateway_url : null;
+      this.heartbeatAcked = true;
       this.attempts = 0;
       this.logger.info('gateway ready', { user_id: user.id, session_resumed: false });
+      return;
+    }
+    if (event === 'RESUMED') {
+      this.heartbeatAcked = true;
+      this.attempts = 0;
+      this.logger.info('gateway ready', { session_resumed: true });
       return;
     }
     const guildId = data.guild_id;
@@ -288,6 +331,7 @@ export class GatewayClient {
     if (SESSION_RESET_CODES.has(code)) {
       this.sessionId = null;
       this.seq = null;
+      this.resumeUrl = null;
     }
   }
 }

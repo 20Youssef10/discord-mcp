@@ -125,6 +125,7 @@ export const editMessage = defineTool({
       message_id: MessageId,
       content: MessageContentInput.optional(),
       embeds: EmbedsInput.optional(),
+      allowed_mentions: AllowedMentionsInputSchema.optional(),
     })
     .refine((value) => value.content !== undefined || value.embeds !== undefined, {
       message: 'pass content, embeds or both',

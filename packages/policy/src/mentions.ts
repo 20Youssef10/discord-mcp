@@ -57,7 +57,13 @@ export function checkMentions(input: MentionCheckInput, mode: MassMentionMode): 
   }
   const embedText = (input.embeds ?? [])
     .map((embed) =>
-      [embed.title, embed.description, embed.footer?.text, embed.author?.name].join(' '),
+      [
+        embed.title,
+        embed.description,
+        embed.footer?.text,
+        embed.author?.name,
+        ...(embed.fields ?? []).flatMap((field) => [field.name, field.value]),
+      ].join(' '),
     )
     .join(' ');
   if (containsMassMention(embedText)) {
@@ -81,8 +87,13 @@ export function checkMentions(input: MentionCheckInput, mode: MassMentionMode): 
   if (requested?.roles && requested.roles.length > 0) {
     return { ok: false, message: 'allowed_mentions.roles must be empty on this server.' };
   }
-  // Caller-supplied `users`/`roles` are ignored here: shipping them together with
-  // `parse:['users']` is invalid, and deny mode only ever permits default user pings.
+  if (requested?.users && requested.users.length > 0) {
+    // Keep the caller's narrower explicit allow-list instead of widening it to every user.
+    return {
+      ok: true,
+      allowedMentions: { users: [...requested.users], repliedUser: false },
+    };
+  }
   return {
     ok: true,
     allowedMentions: { parse: ['users'], repliedUser: false },

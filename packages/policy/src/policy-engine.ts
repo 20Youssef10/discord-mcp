@@ -5,6 +5,7 @@
  * Nothing here widens what the credential allows: stored policy rows can only narrow.
  */
 import type {
+  Clock,
   ErrorCode,
   FeatureFlag,
   GuildConfig,
@@ -36,6 +37,8 @@ export interface PolicyDeps {
   readonly guildConfig: GuildConfigStore;
   readonly principalPolicy: PrincipalPolicyStore;
   readonly logger: Logger;
+  /** Injectable clock for policy expiry checks; defaults to the system clock. */
+  readonly clock?: Clock;
 }
 
 export interface PolicyRequest {
@@ -60,12 +63,14 @@ export class PolicyEngine {
   private readonly guildConfig: GuildConfigStore;
   private readonly principalPolicy: PrincipalPolicyStore;
   private readonly logger: Logger;
+  private readonly clock: Clock;
 
   constructor(deps: PolicyDeps) {
     this.config = deps.config;
     this.guildConfig = deps.guildConfig;
     this.principalPolicy = deps.principalPolicy;
     this.logger = deps.logger;
+    this.clock = deps.clock ?? { now: () => new Date(), nowIso: () => new Date().toISOString() };
   }
 
   get enforceGuildAllowlist(): boolean {
@@ -95,11 +100,19 @@ export class PolicyEngine {
     return set;
   }
 
-  /** Profile in force for one guild: a stored row wins over the deployment default. */
+  /** Effective profile: the deployment default is a ceiling; a stored row can only narrow it. */
+  private effectiveProfile(row: GuildConfig | null): Profile {
+    if (!row) return this.config.defaultProfile;
+    return PROFILE_RANK[row.profile] < PROFILE_RANK[this.config.defaultProfile]
+      ? row.profile
+      : this.config.defaultProfile;
+  }
+
+  /** Profile in force for one guild: the lower of the deployment default and a stored row. */
   async resolveProfile(guildId: string | null): Promise<Profile> {
     if (guildId === null) return this.config.defaultProfile;
     const row = await this.guildConfig.get(guildId);
-    return row?.profile ?? this.config.defaultProfile;
+    return this.effectiveProfile(row);
   }
 
   async evaluate(request: PolicyRequest): Promise<PolicyOutcome> {
@@ -127,22 +140,25 @@ export class PolicyEngine {
       );
     }
 
-    // 2. Guild and channel allowlists (fail closed when empty).
+    // 2. Guild and channel allowlists (fail closed when empty). The guild row is loaded even
+    // when the deployment allowlist is disabled, so its profile and enabled flag still apply.
     let row: GuildConfig | null = null;
-    if (this.config.enforceGuildAllowlist) {
+    if (this.config.enforceGuildAllowlist && request.guildId !== null) {
       const allowed = await this.resolveAllowedGuilds();
-      if (request.guildId !== null && allowed.size === 0) {
+      if (allowed.size === 0) {
         return deny(
           'GUILD_NOT_ALLOWED',
           'The guild allowlist is empty, so no guild-scoped call is allowed. Add guild IDs to DISCORD_ALLOWED_GUILD_IDS.',
         );
       }
-      if (request.guildId !== null && !allowed.has(request.guildId)) {
+      if (!allowed.has(request.guildId)) {
         return deny('GUILD_NOT_ALLOWED', 'This guild is not on the allowlist of this server.', {
           guild_id: request.guildId,
         });
       }
-      row = request.guildId === null ? null : await this.guildConfig.get(request.guildId);
+    }
+    if (request.guildId !== null) {
+      row = await this.guildConfig.get(request.guildId);
       if (row && !row.enabled) {
         return deny('GUILD_NOT_ALLOWED', 'This guild is disabled for this server.', {
           guild_id: request.guildId,
@@ -151,7 +167,7 @@ export class PolicyEngine {
     }
 
     // 3. Profile ceiling.
-    const profile = row?.profile ?? this.config.defaultProfile;
+    const profile = this.effectiveProfile(row);
     if (PROFILE_RANK[profile] < PROFILE_RANK[tool.minProfile]) {
       return deny(
         'TOOL_DISABLED',
@@ -187,7 +203,7 @@ export class PolicyEngine {
     }
 
     // 6. Per-principal rows: narrowing only.
-    const now = Date.now();
+    const now = this.clock.now().getTime();
     for (const policy of await this.principalPolicy.listForPrincipal(principal.id)) {
       if (policy.expiresAt && Date.parse(policy.expiresAt) <= now) continue;
       if (policy.guildId !== '*' && policy.guildId !== request.guildId) continue;

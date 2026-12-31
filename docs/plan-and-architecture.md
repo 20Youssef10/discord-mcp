@@ -9,10 +9,10 @@ Scope: a complete, working implementation of `discord-mcp-blueprint`, adjusted f
 
 Goals
 
-- Expose a curated Discord tool catalog (50 tools: the 37 guild tools plus 13 account-level and completion tools, 4 prompts, 6 resource templates) over MCP through two transports: **stdio** (local) and **Streamable HTTP** (remote, self-hosted).
+- Expose a curated Discord tool catalog (50 tools: the 37 guild tools plus 13 account-level and completion tools, 4 prompts, 1 static resource and 5 resource templates) over MCP through two transports: **stdio** (local) and **Streamable HTTP** (remote, self-hosted).
 - Keep the business logic transport-independent: one tool registry, one policy engine, one set of ports.
 - Enforce the blueprint's authorization chain in the core, never only in the client UI.
-- Run unchanged on Linux, macOS and Windows, on Node 22.13+ / 24 LTS, under Docker, systemd, a VPS, any PaaS, a serverless function or as a child process of an IDE.
+- Run unchanged on Linux, macOS and Windows, on Node 22.18+ / 24 LTS, under Docker, systemd, a VPS, any PaaS, a serverless function or as a child process of an IDE.
 - Be honest about what cannot be verified without a real guild (see [Not verified here](#not-verified-here)).
 
 Non-goals (first version, same as the blueprint)
@@ -65,7 +65,7 @@ discord-mcp/
 │   └── discord-gateway/   # Gateway WebSocket client (identify / heartbeat / resume)
 ├── docs/                  # this plan, decisions, runbook
 ├── scripts/               # build (esbuild), storage migration, clean
-└── test/                  # cross-package integration tests
+└── tests/                 # cross-package integration tests
 ```
 
 Dependency direction (enforced by package boundaries, no cycles):
@@ -123,7 +123,7 @@ Write tool (e.g. `discord_delete_channel`)
 
 Moderation tools (`timeout`, `kick`, `ban`, `unban`) exist only in `admin` **and** only with `DISCORD_ENABLE_MODERATION=true`.
 
-Per-guild override: `guild_config.profile` can lower or raise a guild's profile; the lower of (deployment default, guild row) is never assumed — the guild row wins when present, and `guild_config.enabled=false` disables the guild.
+Per-guild override: `guild_config.profile` can only lower a guild's profile; the deployment default (`DISCORD_DEFAULT_PROFILE`) is a hard ceiling, so the effective profile is the lower of the deployment default and the guild row. `guild_config.enabled=false` disables the guild.
 
 ### 5.3 Risk tiers and confirmation
 
@@ -191,6 +191,19 @@ Scopes abbreviations: G = `discord.guilds.read`, C = `discord.channels.read`, CW
 | `discord_schedule_announcement` | AW | community_ops | write | VIEW_CHANNEL, SEND_MESSAGES |
 | `discord_list_announcement_jobs` | AR | community_ops | read | — |
 | `discord_cancel_announcement_job` | AW | community_ops | write | job owner or `discord.automation.write` |
+| `discord_prune_members` | `discord.moderation.kick` | admin (flag) | destructive | KICK_MEMBERS |
+| `discord_bulk_delete_messages` | MW | admin | destructive | VIEW_CHANNEL, MANAGE_MESSAGES |
+| `discord_delete_role` | RW | admin | destructive | MANAGE_ROLES, hierarchy |
+| `discord_crosspost_message` | MW | community_ops | write | VIEW_CHANNEL, SEND_MESSAGES |
+| `discord_follow_announcement_channel` | CW | admin | write | VIEW_CHANNEL, MANAGE_WEBHOOKS (target) |
+| `discord_add_reaction` | MW | community_ops | write | VIEW_CHANNEL, READ_MESSAGE_HISTORY, ADD_REACTIONS |
+| `discord_remove_reaction` | MW | community_ops | write | VIEW_CHANNEL, READ_MESSAGE_HISTORY |
+| `discord_get_current_user` | `discord.account.read` | read_only | read | — |
+| `discord_get_user` | `discord.account.read` | read_only | read | — |
+| `discord_list_dm_channels` | `discord.dm.read` | admin (flag) | read | — |
+| `discord_create_dm` | `discord.dm.write` | admin (flag) | write | — |
+| `discord_send_dm_message` | `discord.dm.write` | admin (flag) | write | — |
+| `discord_leave_guild` | `discord.account.write` | admin | destructive | — |
 
 Design rules kept from the blueprint: names are `discord_` + snake_case, every tool has an input and an output schema, Snowflake IDs are strings, `limit` has a fixed maximum, timestamps are ISO 8601 with an explicit offset, results are reduced to the minimum needed, and no input can name a URL, header, HTTP method or API path.
 
@@ -210,7 +223,7 @@ Message content, channel names, topics, role names and event descriptions writte
 
 ### Mass mentions
 
-Default mode (`DISCORD_MASS_MENTION_MODE=deny`) rejects `@everyone`, `@here`, role mentions, `allowed_mentions.parse` containing `everyone` or `roles`, and more than 10 user mentions in one message. Deny mode emits exactly `{ parse: ['users'], replied_user: false }`. `parse` and explicit `users`/`roles` are mutually exclusive in Discord's payload: `parse` is optional in the port type and the REST serializer omits it when explicit ids are present. In `allow` mode the payload is `replied_user` plus `parse` when no explicit ids are given, otherwise `users` and/or `roles`.
+Default mode (`DISCORD_MASS_MENTION_MODE=deny`) rejects `@everyone`, `@here`, role mentions, `allowed_mentions.parse` containing `everyone` or `roles`, and more than 10 user mentions in one message. Deny mode emits exactly `{ parse: ['users'], replied_user: false }` when no explicit user list is given, and preserves a caller's explicit `users` allow-list as `{ users: [...], replied_user: false }` otherwise. `parse` and explicit `users`/`roles` are mutually exclusive in Discord's payload: `parse` is optional in the port type and the REST serializer omits it when explicit ids are present. In `allow` mode the payload is `replied_user` plus `parse` when no explicit ids are given, otherwise `users` and/or `roles`.
 
 ---
 
@@ -241,7 +254,7 @@ A plain `node:http` server speaking the MCP Streamable HTTP transport (spec 2026
 Request pipeline, in order:
 
 1. **Host header validation** (always on; DNS-rebinding protection). Allowed hosts default to `localhost`, `127.0.0.1`, `::1`; add `MCP_HTTP_ALLOWED_HOSTS` and/or `MCP_HTTP_PUBLIC_URL` when serving remotely.
-2. `GET /healthz` → `200 ok` (no auth). `GET /metrics` → Prometheus text counters (no personal data).
+2. `GET /healthz` → `200 ok` (no auth). `GET /metrics` → Prometheus text counters (no personal data); when `MCP_AUTH_MODE` is `static` or `oidc`, `/metrics` requires a valid bearer token too.
 3. `/.well-known/oauth-protected-resource[/…]` when `MCP_AUTH_MODE=oidc` (served by the SDK's RFC 9728 helpers). No authorization-server metadata document is served by this process.
 4. **Origin validation** (always on): a request carrying an `Origin` that is not allow-listed is refused.
 5. **Bearer authentication** through the SDK's `requireBearerAuth`: 401 `invalid_token` / 403 `insufficient_scope` with a `WWW-Authenticate` header.
@@ -260,13 +273,13 @@ Authentication modes (`MCP_AUTH_MODE`):
 | `static` | Small teams, CI | `MCP_STATIC_TOKENS` (JSON or a file path): `{ token, principal, scopes[], expiresAt? }[]`, compared in constant time. |
 | `oidc` | Production | Any external OIDC provider: discovery at `MCP_OIDC_ISSUER`, JWKS via `jose`, `aud` check optional, scopes read from the access token's `scope` claim. |
 
-`createMcpHandler` performs no token verification and no host/origin validation itself; both are done here, before the request reaches a server object.
+`createMcpHandler` performs no token verification and no host/origin validation itself; both are done here, before the request reaches a server object. Browser MCP clients that need CORS should sit behind a reverse proxy that adds the required headers and handles `OPTIONS` preflight.
 
 One-shot worker mode for cron/Kubernetes CronJobs: `node apps/mcp-http/dist/index.js --run-due-jobs` runs due jobs, the daily snapshot and retention purges, then exits.
 
 ### Optional Gateway (`apps/discord-gateway`)
 
-A separate long-running process (never inside the HTTP layer). Default intents: `GUILDS` + `GUILD_SCHEDULED_EVENTS`. It gets the Gateway URL from `GET /gateway/bot`, identifies, heartbeats with jitter, resumes after reconnects, respects the close-code table (fatal codes are 4004 and 4010–4014, so 4014 "Disconnected" is never reconnected; other closes are retried), and never logs raw payloads. It records structure-change counters (`channel_events`, `role_events`, `scheduled_event_changes`) and member-count snapshots, and runs the due-job scheduler and retention purges so scheduled announcements work without the HTTP process.
+A separate long-running process (never inside the HTTP layer). Default intents: `GUILDS` + `GUILD_SCHEDULED_EVENTS` (message content is intentionally not requested by the gateway worker). It gets the Gateway URL from `GET /gateway/bot`, identifies, heartbeats with jitter, resumes after reconnects, respects the close-code table (fatal codes are 4004 and 4010–4014, so 4014 "Disallowed intent(s)" is never reconnected; other closes are retried), and never logs raw payloads. It records structure-change counters (`channel_events`, `role_events`, `scheduled_event_changes`) and member-count snapshots, and runs the due-job scheduler and retention purges so scheduled announcements work without the HTTP process.
 
 ---
 
@@ -308,13 +321,13 @@ Announcement jobs follow the blueprint's lifecycle `Created → Validated → Pe
 | Unit | policy engine (scopes, allowlists, profiles, risk), validation limits, mention policy, confirmation binding/expiry, redaction, job state machine, rate limiter | `packages/*/src/**/*.test.ts` |
 | Contract | every tool has valid schemas, every success output validates against its output schema, tools/list order is stable and hides disabled tools, storage contract tests run against both adapters | `packages/core`, `packages/storage` |
 | Discord adapter | mock HTTP server: 200/201/204, 400, 401, 403, 404, 429 with `retry_after`, 5xx, network failure, timeout, token only ever sent to the configured host | `packages/discord-rest` |
-| Transport | real stdio child process and real HTTP server driven by `@modelcontextprotocol/client`: initialize, tools/list, tools/call, resources, prompts, 401/403, Host/Origin rejection, no stdout pollution | `apps/*`, `test/` |
+| Transport | real stdio child process and real HTTP server driven by `@modelcontextprotocol/client`: initialize, tools/list, tools/call, resources, prompts, 401/403, Host/Origin rejection, no stdout pollution | `apps/*`, `tests/` |
 | Security | no scope, guild outside allowlist, channel from another guild, input changed after confirmation, confirmation from another principal, expired confirmation, prompt injection in names/topics, mass mentions, arbitrary URL/path attempts, no secret in logs/results/errors | across packages |
 
 The integration suite in `tests/` covers the hardening work directly: `security-identity`,
 `security-policy`, `security-handlers`, `security-resources`, `protocol`, `retention`, `tools-list`,
-`http-shutdown`, `origin-validation` and `mentions` tests. Vitest reports 139 passing tests across
-29 files; a coverage run reports about 64.5% statements.
+`http-shutdown`, `origin-validation` and `mentions` tests. Vitest reports 205 passing tests across
+33 files; a coverage run reports about 75.5% statements.
 
 Integration tests against a real guild need an operator-owned test guild and a bot token; they are provided as an opt-in script and were **not** run here.
 
@@ -361,9 +374,9 @@ Behaviour of the installed SDK was confirmed with a probe (schema conversion, er
 ## Implementation status
 
 All eight phases are done, followed by the account-level tool extension and the hardening round
-below. Verified on Linux with Node v24.22.2: `npm run check` is green in all four stages
-(typecheck, lint, format check, 139/139 tests across 29 files), `npm run build` bundles all three
-apps, and statement coverage is about 64.5%. See the README's `Verification` section and
+below. Verified on Linux with Node v26.15.1: `npm run check` is green in all four stages
+(typecheck, lint, format check, 205/205 tests across 33 files), `npm run build` bundles all three
+apps, and statement coverage is about 75.5%. See the README's `Verification` section and
 [Not verified here](#not-verified-here) for what could not be exercised without a real Discord
 application.
 
@@ -405,5 +418,5 @@ recorded in decisions 16-21; the observable changes are:
 - **Lifecycle.** Shutdown drains in-flight HTTP responses before closing storage, and the Gateway
   treats 4014 like the other 4010-4014 codes as fatal.
 
-Verification for this round is the 139 tests across 29 files reported above, including new
+Verification for this round is the 205 tests across 33 files reported above, including new
 security, protocol, retention, tools/list and shutdown suites.

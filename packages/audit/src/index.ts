@@ -13,6 +13,7 @@ import type {
   ToolResult,
 } from '@discord-mcp/contracts';
 import { redactValue } from '@discord-mcp/observability';
+import type { MetricsRegistry } from '@discord-mcp/observability';
 
 export interface AuditRecordInput {
   readonly principalId: string;
@@ -27,17 +28,54 @@ export interface AuditRecordInput {
   readonly metadata?: Record<string, unknown>;
 }
 
-/** Keys that must never reach the audit table, whatever a handler puts in metadata. */
-const DROPPED_KEYS =
-  /^(content|embeds|token|confirmation_token|confirmation|authorization|password|secret|bot_token|message_text|body|payload|embed)$/i;
+/** Normalised key names that must never reach the audit table, at any nesting depth. */
+const DROPPED_KEYS: ReadonlySet<string> = new Set([
+  'content',
+  'embeds',
+  'embed',
+  'token',
+  'confirmationtoken',
+  'confirmation',
+  'authorization',
+  'proxyauthorization',
+  'password',
+  'secret',
+  'bottoken',
+  'messagetext',
+  'body',
+  'payload',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'apikey',
+  'xapikey',
+  'clientsecret',
+  'privatekey',
+  'credentials',
+  'cookie',
+  'setcookie',
+  'statictokens',
+  'mcpstatictokens',
+]);
 
-export function sanitizeMetadata(metadata: Record<string, unknown>): Record<string, unknown> {
+const normaliseKey = (key: string): string => key.toLowerCase().replace(/[_-]/g, '');
+
+function sanitizeValue(value: unknown, seen: WeakSet<object>): unknown {
+  if (value === null || typeof value !== 'object') return redactValue(value);
+  if (seen.has(value)) return '[circular]';
+  seen.add(value);
+  if (Array.isArray(value)) return value.map((item) => sanitizeValue(item, seen));
+  if (value instanceof Error) return redactValue(value);
   const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(metadata)) {
-    if (DROPPED_KEYS.test(key)) continue;
-    out[key] = redactValue(value);
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (DROPPED_KEYS.has(normaliseKey(key))) continue;
+    out[key] = sanitizeValue(item, seen);
   }
   return out;
+}
+
+export function sanitizeMetadata(metadata: Record<string, unknown>): Record<string, unknown> {
+  return sanitizeValue(metadata, new WeakSet<object>()) as Record<string, unknown>;
 }
 
 export interface AuditDeps {
@@ -46,6 +84,7 @@ export interface AuditDeps {
   readonly ids: IdGenerator;
   readonly logger: Logger;
   readonly retentionDays: number;
+  readonly metrics?: MetricsRegistry;
 }
 
 export class AuditService {
@@ -54,6 +93,7 @@ export class AuditService {
   private readonly ids: IdGenerator;
   private readonly logger: Logger;
   private readonly retentionDays: number;
+  private readonly metrics?: MetricsRegistry;
 
   constructor(deps: AuditDeps) {
     this.store = deps.store;
@@ -61,6 +101,7 @@ export class AuditService {
     this.ids = deps.ids;
     this.logger = deps.logger;
     this.retentionDays = deps.retentionDays;
+    this.metrics = deps.metrics;
   }
 
   /** Appends one event. A failing audit write is logged, never surfaced to the caller. */
@@ -81,6 +122,7 @@ export class AuditService {
         metadata: sanitizeMetadata(input.metadata ?? {}),
       });
     } catch (error) {
+      this.metrics?.inc('audit_write_failures_total');
       this.logger.error('audit write failed', {
         tool: input.toolName,
         correlation_id: input.correlationId,

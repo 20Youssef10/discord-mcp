@@ -38,6 +38,8 @@ export interface PermissionRequirement {
   readonly required: readonly PermissionName[];
   /** Satisfied when any one group is fully held. */
   readonly alternatives?: readonly (readonly PermissionName[])[];
+  /** Override the channel checked (defaults to the tool's channel_id). */
+  readonly channelId?: string;
 }
 
 /** The subset of `ToolContext` the permission check actually needs. */
@@ -66,10 +68,12 @@ export function permissionRequirement(
   const channel = (
     required: PermissionName[],
     alternatives?: PermissionName[][],
+    channelId?: string,
   ): PermissionRequirement => ({
     scope: 'channel',
     required,
     alternatives,
+    ...(channelId !== undefined ? { channelId } : {}),
   });
   const thread = ctx.resolvedChannel ? isThread(ctx.resolvedChannel) : false;
   switch (name) {
@@ -102,15 +106,22 @@ export function permissionRequirement(
       ]);
     case 'discord_edit_message':
     case 'discord_delete_message':
-    case 'discord_pin_message':
       return channel(['VIEW_CHANNEL']);
+    case 'discord_pin_message':
+      return channel(['VIEW_CHANNEL', 'READ_MESSAGE_HISTORY', 'PIN_MESSAGES']);
     case 'discord_create_thread':
       return args.message_id !== undefined
-        ? channel(['VIEW_CHANNEL', 'READ_MESSAGE_HISTORY'])
+        ? channel(['VIEW_CHANNEL', 'READ_MESSAGE_HISTORY', 'CREATE_PUBLIC_THREADS'])
         : channel(
             ['VIEW_CHANNEL'],
             [[args.type === 'private' ? 'CREATE_PRIVATE_THREADS' : 'CREATE_PUBLIC_THREADS']],
           );
+    case 'discord_follow_announcement_channel':
+      return channel(
+        ['VIEW_CHANNEL', 'MANAGE_WEBHOOKS'],
+        undefined,
+        typeof args.target_channel_id === 'string' ? args.target_channel_id : undefined,
+      );
     case 'discord_list_roles':
     case 'discord_get_role':
       return null;
@@ -154,7 +165,10 @@ export async function runPermissionPreflight(
   const have =
     requirement.scope === 'guild'
       ? await ctx.rest.getGuildMemberPermissions(ctx.guildId ?? '', ctx.botUserId)
-      : await ctx.rest.getChannelMemberPermissions(ctx.channelId ?? '', ctx.botUserId);
+      : await ctx.rest.getChannelMemberPermissions(
+          requirement.channelId ?? ctx.channelId ?? '',
+          ctx.botUserId,
+        );
   const bits = (names: readonly PermissionName[]) => names.map((name) => PERMISSION_BITS[name]);
   const requiredOk = hasPermissions(have, ...bits(requirement.required));
   const alternativesOk =

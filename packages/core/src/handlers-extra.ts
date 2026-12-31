@@ -4,7 +4,6 @@
  * guild tools live in the executor's requirement switch; this file only adds the checks the
  * executor cannot know (channel types, message ownership, target-channel permissions).
  */
-import type { DiscordRole } from '@discord-mcp/contracts';
 import {
   DiscordMcpError,
   PERMISSION_BITS,
@@ -27,7 +26,7 @@ import {
 import { checkMentions } from '@discord-mcp/policy';
 import { defineHandler } from './executor.ts';
 import { assertBotIdentity } from './permission-preflight.ts';
-import { assertBotAbove, roleContext, type RoleContext } from './role-guards.ts';
+import { assertBotAbove, roleContext } from './role-guards.ts';
 import { messageView } from './views.ts';
 
 export const extraHandlers = [
@@ -110,29 +109,16 @@ export const extraHandlers = [
     if (input.role_id === input.guild_id) {
       throw new DiscordMcpError('FORBIDDEN', 'The @everyone role cannot be deleted.');
     }
-    let hierarchy: { context: RoleContext; roles: DiscordRole[] } | null = null;
-    try {
-      const [context, roles] = await Promise.all([
-        roleContext(ctx, input.guild_id),
-        ctx.rest.listGuildRoles(input.guild_id),
-      ]);
-      hierarchy = { context, roles };
-    } catch {
-      // No hierarchy metadata available (e.g. a minimal REST fixture). Discord still enforces
-      // these rules on deleteRole itself, so do not block the request on missing metadata.
+    const context = await roleContext(ctx, input.guild_id);
+    const role = context.roles.find((candidate) => candidate.id === input.role_id);
+    if (!role) throw new DiscordMcpError('NOT_FOUND', 'No role with this ID exists in this guild.');
+    if (role.managed) {
+      throw new DiscordMcpError(
+        'FORBIDDEN',
+        'This role is managed by an integration and cannot be deleted by hand.',
+      );
     }
-    if (hierarchy) {
-      const role = hierarchy.roles.find((candidate) => candidate.id === input.role_id);
-      if (!role)
-        throw new DiscordMcpError('NOT_FOUND', 'No role with this ID exists in this guild.');
-      if (role.managed) {
-        throw new DiscordMcpError(
-          'FORBIDDEN',
-          'This role is managed by an integration and cannot be deleted by hand.',
-        );
-      }
-      assertBotAbove(hierarchy.context, role.position ?? 0, 'this role');
-    }
+    assertBotAbove(context, role.position ?? 0, 'this role');
     await ctx.rest.deleteRole(input.guild_id, input.role_id, input.reason);
     return { guild_id: input.guild_id, role_id: input.role_id, deleted: true };
   }),

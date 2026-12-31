@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createMetrics, MetricsRegistry } from './index.ts';
+import { createMetrics, MetricsRegistry, redactValue } from './index.ts';
 
 describe('MetricsRegistry.render', () => {
   it('renders a byte-identical Prometheus snapshot', () => {
@@ -35,5 +35,13 @@ describe('MetricsRegistry.render', () => {
 
   it('renders an empty registry as a single newline', () => {
     expect(new MetricsRegistry().render()).toBe('\n');
+  });
+});
+
+describe('redactValue', () => {
+  it('handles circular structures without expanding forever', () => {
+    const value: Record<string, unknown> = { name: 'ok' };
+    value.self = value;
+    expect(redactValue(value)).toEqual({ name: 'ok', self: '[circular]' });
   });
 });

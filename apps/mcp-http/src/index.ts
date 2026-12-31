@@ -73,10 +73,11 @@ async function main(): Promise<void> {
     profile: config.defaultProfile,
   });
 
+  let schedulerTimer: ReturnType<typeof setInterval> | undefined;
   if (config.http.runJobs) {
     const tick = createSchedulerTick(container, logger, config);
-    const timer = setInterval(tick, config.automation.pollIntervalMs);
-    timer.unref();
+    schedulerTimer = setInterval(tick, config.automation.pollIntervalMs);
+    schedulerTimer.unref();
   }
 
   const shutdown = createShutdown({
@@ -84,6 +85,9 @@ async function main(): Promise<void> {
     closeApp: () => app.close(),
     closeContainer: () => container.close(),
     exit: (code) => process.exit(code),
+    onShutdown: () => {
+      if (schedulerTimer) clearInterval(schedulerTimer);
+    },
   });
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());

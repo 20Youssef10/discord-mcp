@@ -4,6 +4,7 @@
  */
 import type {
   AnalyticsMetric,
+  AnalyticsPointInput,
   AnalyticsStore,
   Clock,
   GetActivitySummaryOutput,
@@ -20,7 +21,7 @@ export function dayKey(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
 
-function addDays(day: string, amount: number): string {
+export function addDays(day: string, amount: number): string {
   return dayKey(new Date(Date.parse(`${day}T00:00:00Z`) + amount * DAY_MS));
 }
 
@@ -131,26 +132,28 @@ export class AnalyticsService {
   ): Promise<void> {
     const day = dayKey(this.clock.now());
     const updatedAt = this.clock.nowIso();
+    const points: AnalyticsPointInput[] = [];
     if (counts.approximateMemberCount !== undefined) {
-      await this.store.set({
+      points.push({
         guildId,
         dayUtc: day,
         metricName: 'approximate_member_count',
-        source: 'discord_api',
+        source: 'discord_api' as const,
         value: counts.approximateMemberCount,
         updatedAt,
       });
     }
     if (counts.approximatePresenceCount !== undefined) {
-      await this.store.set({
+      points.push({
         guildId,
         dayUtc: day,
         metricName: 'approximate_presence_count',
-        source: 'discord_api',
+        source: 'discord_api' as const,
         value: counts.approximatePresenceCount,
         updatedAt,
       });
     }
+    if (points.length > 0) await this.store.setMany(points);
   }
 
   /** Captures a snapshot from a guild object fetched from Discord, without failing the caller. */
@@ -180,7 +183,7 @@ export class AnalyticsService {
     const buckets = enumerateBuckets(input.from, input.to, input.granularity);
     const points = await this.store.query({
       guildId: input.guildId,
-      fromDay: buckets[0] ?? input.from,
+      fromDay: input.from,
       toDay: input.to,
     });
     const notes: string[] = [];
@@ -210,7 +213,7 @@ export class AnalyticsService {
         value: aggregated.get(bucket)?.value ?? 0,
       }));
       const total = isSnapshot
-        ? (dataPoints[dataPoints.length - 1]?.value ?? 0)
+        ? (dataPoints.filter((point) => aggregated.has(point.bucket)).at(-1)?.value ?? 0)
         : dataPoints.reduce((sum, point) => sum + point.value, 0);
       return { metric, data_points: dataPoints, total };
     });

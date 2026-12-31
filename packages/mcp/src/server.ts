@@ -34,7 +34,12 @@ export function buildMcpServer(deps: ServerDeps): McpServer {
     { instructions: SERVER_INSTRUCTIONS },
   );
 
-  for (const spec of deps.executor.listable(deps.profile, PROFILE_RANK, deps.principal.scopes)) {
+  for (const spec of deps.executor.listable(
+    deps.profile,
+    PROFILE_RANK,
+    deps.principal.scopes,
+    deps.principal.kind,
+  )) {
     server.registerTool(
       spec.name,
       {

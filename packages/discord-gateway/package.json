@@ -8,7 +8,9 @@
   },
   "types": "./src/index.ts",
   "dependencies": {
-    "@discord-mcp/contracts": "^0.1.0",
-    "@discord-mcp/observability": "^0.1.0"
+    "@discord-mcp/contracts": "^0.1.0"
+  },
+  "devDependencies": {
+    "@discord-mcp/analytics": "^0.1.0"
   }
 }

@@ -56,7 +56,7 @@ describe('streamable HTTP transport', () => {
     await h.storage.close();
   });
 
-  it('serves health and metrics without auth', async () => {
+  it('serves health without auth and requires auth for metrics in static mode', async () => {
     const health = await fetch(`http://127.0.0.1:${PORT}/healthz`);
     expect(health.status).toBe(200);
     expect(((await health.json()) as { ok: boolean }).ok).toBe(true);
@@ -65,7 +65,11 @@ describe('streamable HTTP transport', () => {
       headers: { 'content-type': 'application/json' },
       body: '{}',
     });
-    const metrics = await fetch(`http://127.0.0.1:${PORT}/metrics`);
+    const unauthorised = await fetch(`http://127.0.0.1:${PORT}/metrics`);
+    expect(unauthorised.status).toBe(401);
+    const metrics = await fetch(`http://127.0.0.1:${PORT}/metrics`, {
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
     expect(metrics.status).toBe(200);
     expect(await metrics.text()).toContain('http_requests_total');
   });

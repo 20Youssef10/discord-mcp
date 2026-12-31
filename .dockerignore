@@ -2,6 +2,10 @@ node_modules
 **/dist
 coverage
 .git
+.github
+docs
+tests
+*.md
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

@@ -98,6 +98,24 @@ describe('oidcTokenVerifier', () => {
     const fetchImpl: typeof fetch = async () => json({ issuer: ISSUER, jwks_uri: 'not a url' });
     await expect(oidcTokenVerifier({ issuer: ISSUER }, fetchImpl)).rejects.toThrow(/jwks_uri/);
   });
+
+  it('rejects a non-https issuer regardless of URL casing', async () => {
+    const fetchImpl: typeof fetch = async () => json({});
+    await expect(
+      oidcTokenVerifier({ issuer: 'HTTP://issuer.example.com' }, fetchImpl),
+    ).rejects.toThrow(/non-https/);
+  });
+
+  it('uses a timeout and redirect: error for discovery and rejects invalid JSON', async () => {
+    let seenInit: RequestInit | undefined;
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      seenInit = init;
+      return new Response('not json', { status: 200 });
+    };
+    await expect(oidcTokenVerifier({ issuer: ISSUER }, fetchImpl)).rejects.toThrow(/invalid JSON/);
+    expect(seenInit?.redirect).toBe('error');
+    expect(seenInit?.signal).toBeInstanceOf(AbortSignal);
+  });
 });
 
 describe('StaticTokenVerifier', () => {

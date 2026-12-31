@@ -11,6 +11,8 @@ async function main(): Promise<void> {
   }
   const logger = createLogger({ level: config.logLevel, format: config.logFormat });
   const container = await createContainer(config, logger);
+  // ENABLE_INTENT_MESSAGE_CONTENT is intentionally not requested here: the gateway worker only
+  // subscribes to structural intents; message content is handled by the REST tools.
   const intents =
     GATEWAY_INTENTS.guilds |
     GATEWAY_INTENTS.guildScheduledEvents |
@@ -23,37 +25,56 @@ async function main(): Promise<void> {
     analytics: container.analytics,
     logger,
   });
+  const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
+  let inFlight = false;
+  let lastRetentionAt: number | null = null;
   const timer = setInterval(() => {
-    void container.runner
-      .runDueJobs()
-      .catch((error: unknown) => logger.warn('job run failed', { error }));
+    if (inFlight) return;
+    inFlight = true;
+    const tasks: Promise<unknown>[] = [];
+    tasks.push(
+      container.runner
+        .runDueJobs()
+        .catch((error: unknown) => logger.warn('job run failed', { error })),
+    );
     if (config.analyticsDailySnapshot) {
-      void container.snapshots
-        .runIfDue([...config.allowedGuildIds])
-        .catch((error: unknown) => logger.warn('snapshot run failed', { error }));
+      tasks.push(
+        container.snapshots
+          .runIfDue([...config.allowedGuildIds])
+          .catch((error: unknown) => logger.warn('snapshot run failed', { error })),
+      );
     }
     // Single-scheduler ownership: retention belongs to this tick, which is owned
     // by the gateway worker OR the HTTP service (never both) against one database.
-    void container
-      .runRetention()
-      .then((counts) => logger.info('retention purge complete', { ...counts }))
-      .catch((error: unknown) => logger.warn('retention purge failed', { error }));
+    const now = Date.now();
+    if (lastRetentionAt === null || now - lastRetentionAt >= RETENTION_INTERVAL_MS) {
+      lastRetentionAt = now;
+      tasks.push(
+        container
+          .runRetention()
+          .then((counts) => logger.info('retention purge complete', { ...counts }))
+          .catch((error: unknown) => logger.warn('retention purge failed', { error })),
+      );
+    }
+    void Promise.allSettled(tasks).finally(() => {
+      inFlight = false;
+    });
   }, config.automation.pollIntervalMs);
   timer.unref();
 
-  process.on('SIGINT', () => {
+  let closing = false;
+  const shutdown = (): void => {
+    if (closing) return;
+    closing = true;
     gateway.stop();
-    timer.close();
+    clearInterval(timer);
     void container.close().finally(() => process.exit(0));
-  });
-  process.on('SIGTERM', () => {
-    gateway.stop();
-    timer.close();
-    void container.close().finally(() => process.exit(0));
-  });
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
   logger.info('discord-mcp gateway worker starting', { intents });
   await gateway.start();
-  timer.close();
+  clearInterval(timer);
   await container.close();
 }
 

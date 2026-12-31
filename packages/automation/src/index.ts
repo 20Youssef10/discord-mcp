@@ -15,6 +15,7 @@ import type {
 } from '@discord-mcp/contracts';
 import { DiscordMcpError } from '@discord-mcp/contracts';
 import type { scheduleAnnouncement } from '@discord-mcp/contracts';
+import { stableStringify } from '@discord-mcp/policy';
 
 export type JobView = ToolOutput<typeof scheduleAnnouncement>['job'];
 export type CreatorKind = 'local' | 'static' | 'oidc';
@@ -88,13 +89,14 @@ export class AutomationService {
       input.idempotencyKey ??
       createHash('sha256')
         .update(
-          JSON.stringify([
+          stableStringify([
             input.guildId,
             input.channelId,
             input.createdBy,
             new Date(runAt).toISOString(),
             input.payload.content,
             input.payload.embeds,
+            input.payload.allowedMentions,
           ]),
         )
         .digest('hex')
@@ -157,8 +159,15 @@ export class AutomationService {
         'Only the caller who scheduled this job can cancel it.',
       );
     }
-    const updated: AutomationJob = { ...job, status: 'cancelled', updatedAt: this.clock.nowIso() };
-    await this.store.update(updated);
+    const updated = await this.store.cancelPending(jobId, this.clock.nowIso());
+    if (!updated) {
+      const current = await this.get(jobId);
+      throw new DiscordMcpError(
+        'JOB_NOT_CANCELLABLE',
+        `This job is already ${current.status} and can no longer be cancelled.`,
+        { details: { status: current.status } },
+      );
+    }
     return updated;
   }
 
@@ -167,16 +176,22 @@ export class AutomationService {
   }
 
   async markSucceeded(job: AutomationJob): Promise<void> {
-    await this.store.update({ ...job, status: 'succeeded', updatedAt: this.clock.nowIso() });
+    await this.store.update(
+      { ...job, status: 'succeeded', updatedAt: this.clock.nowIso() },
+      { ifStatus: 'running' },
+    );
   }
 
   async markFailed(job: AutomationJob, errorCode: string): Promise<void> {
-    await this.store.update({
-      ...job,
-      status: 'failed',
-      lastErrorCode: errorCode,
-      updatedAt: this.clock.nowIso(),
-    });
+    await this.store.update(
+      {
+        ...job,
+        status: 'failed',
+        lastErrorCode: errorCode,
+        updatedAt: this.clock.nowIso(),
+      },
+      { ifStatus: 'running' },
+    );
   }
 
   /** Puts a transiently failed job back to pending with backoff, or fails it after the last attempt. */
@@ -186,13 +201,16 @@ export class AutomationService {
       return;
     }
     const retryAt = new Date(this.clock.now().getTime() + delayMs).toISOString();
-    await this.store.update({
-      ...job,
-      status: 'pending',
-      runAt: retryAt,
-      lastErrorCode: errorCode,
-      updatedAt: this.clock.nowIso(),
-    });
+    await this.store.update(
+      {
+        ...job,
+        status: 'pending',
+        runAt: retryAt,
+        lastErrorCode: errorCode,
+        updatedAt: this.clock.nowIso(),
+      },
+      { ifStatus: 'running' },
+    );
   }
 
   async purgeExpired(retentionDays: number): Promise<number> {

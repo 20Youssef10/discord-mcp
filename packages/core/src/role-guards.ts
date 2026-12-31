@@ -3,6 +3,7 @@
  * only affect roles below its own highest role (guild owners are exempt).
  */
 import { DiscordMcpError } from '@discord-mcp/contracts';
+import type { DiscordRole } from '@discord-mcp/contracts';
 import type { ToolContext } from './executor.ts';
 import { assertBotIdentity } from './permission-preflight.ts';
 
@@ -10,6 +11,7 @@ export interface RoleContext {
   readonly isOwner: boolean;
   readonly botTop: number;
   readonly positions: ReadonlyMap<string, number>;
+  readonly roles: readonly DiscordRole[];
 }
 
 /** Role hierarchy as Discord sees it: positions of every role, the bot's highest, and ownership. */
@@ -23,7 +25,12 @@ export async function roleContext(ctx: ToolContext, guildId: string): Promise<Ro
   const positions = new Map(roles.map((role) => [role.id, role.position ?? 0]));
   const top = (ids: readonly string[]) =>
     ids.reduce((best, id) => Math.max(best, positions.get(id) ?? -1), -1);
-  return { isOwner: guild.owner_id === botId, botTop: top(me.roles ?? []), positions };
+  return {
+    isOwner: guild.owner_id === botId,
+    botTop: top(me.roles ?? []),
+    positions,
+    roles,
+  };
 }
 
 /** Rejects a role that sits at or above the bot's top role, unless the bot owns the guild. */
@@ -52,9 +59,7 @@ export async function memberRoleGuard(
   if (roleId === guildId) {
     throw new DiscordMcpError('FORBIDDEN', 'The @everyone role cannot be assigned or removed.');
   }
-  const role = (await ctx.rest.listGuildRoles(guildId)).find(
-    (candidate) => candidate.id === roleId,
-  );
+  const role = context.roles.find((candidate) => candidate.id === roleId);
   if (role?.managed) {
     throw new DiscordMcpError(
       'FORBIDDEN',

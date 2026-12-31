@@ -15,6 +15,7 @@ import type { AuditService } from '@discord-mcp/audit';
 import type { AnalyticsService } from '@discord-mcp/analytics';
 import { dayKey } from '@discord-mcp/analytics';
 import { runPermissionPreflight } from './permission-preflight.ts';
+import { isAuthShapedError } from './executor.ts';
 
 export interface RunnerDeps {
   readonly automation: AutomationService;
@@ -57,15 +58,22 @@ export class AutomationRunner {
     const summary = { claimed: jobs.length, succeeded: 0, failed: 0, retried: 0 };
     // The bot identity is stable for a run: learn it once and share it with every job's preflight.
     let botUserId: string | null = null;
+    let identityError: unknown = null;
     if (jobs.length > 0) {
       try {
         botUserId = (await this.deps.rest.getBotIdentity()).id;
       } catch (error) {
+        identityError = error;
         this.deps.logger.warn('could not verify the bot identity for this run', { error });
       }
     }
     for (const job of jobs) {
       try {
+        if (!botUserId) {
+          const outcome = await this.handleIdentityFailure(job, identityError);
+          summary[outcome] += 1;
+          continue;
+        }
         const outcome = await this.runJob(job, botUserId);
         summary[outcome] += 1;
       } catch (error) {
@@ -74,6 +82,27 @@ export class AutomationRunner {
       }
     }
     return summary;
+  }
+
+  /**
+   * A transient identity lookup failure is retried with backoff instead of failing every claimed
+   * job permanently; a rejected token fails them with an auth error.
+   */
+  private async handleIdentityFailure(
+    job: AutomationJob,
+    error: unknown,
+  ): Promise<'failed' | 'retried'> {
+    const authFailure = isAuthShapedError(error);
+    const code = authFailure ? 'DISCORD_AUTH_INVALID' : 'DISCORD_API_UNAVAILABLE';
+    if (!authFailure && job.attemptCount < MAX_ATTEMPTS) {
+      await this.deps.automation.scheduleRetry(job, code, 30_000 * 2 ** (job.attemptCount - 1));
+      await this.record(job, 'denied', 'failed', code);
+      return 'retried';
+    }
+    await this.deps.automation.markFailed(job, code);
+    await this.deps.analytics.recordJob(job.guildId, 'failed');
+    await this.record(job, 'denied', 'failed', code);
+    return 'failed';
   }
 
   private async record(
@@ -97,7 +126,7 @@ export class AutomationRunner {
 
   private async runJob(
     job: AutomationJob,
-    botUserId: string | null,
+    botUserId: string,
   ): Promise<'succeeded' | 'failed' | 'retried'> {
     const { policy, rest, automation, analytics } = this.deps;
     let principal: Principal = {
@@ -151,12 +180,6 @@ export class AutomationRunner {
     }
     // Background jobs have no interactive caller to surface a 403 to: verify the bot's Discord
     // permissions before sending and fail the job instead of posting.
-    if (!botUserId) {
-      await automation.markFailed(job, 'DISCORD_PERMISSION_MISSING');
-      await analytics.recordJob(job.guildId, 'failed');
-      await this.record(job, 'denied', 'failed', 'DISCORD_PERMISSION_MISSING');
-      return 'failed';
-    }
     try {
       await runPermissionPreflight(
         sendMessage,

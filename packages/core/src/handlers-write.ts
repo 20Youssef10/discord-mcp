@@ -104,12 +104,23 @@ async function assertGrantable(
   }
 }
 
-async function moderationGuard(ctx: ToolContext, guildId: string, userId: string) {
+function isNotFoundError(error: unknown): boolean {
+  return error instanceof DiscordMcpError && error.code === 'NOT_FOUND';
+}
+
+async function moderationGuard(
+  ctx: ToolContext,
+  guildId: string,
+  userId: string,
+  options: { allowNonMember?: boolean } = {},
+) {
   assertBotIdentity(ctx.botUserId);
-  const [guild, member, targetPerms] = await Promise.all([
+  const [guild, targetPerms] = await Promise.all([
     ctx.rest.getGuild(guildId),
-    ctx.rest.getGuildMember(guildId, userId),
-    ctx.rest.getGuildMemberPermissions(guildId, userId),
+    ctx.rest.getGuildMemberPermissions(guildId, userId).catch((error: unknown) => {
+      if (options.allowNonMember && isNotFoundError(error)) return 0n;
+      throw error;
+    }),
   ]);
   if (guild.owner_id === userId) {
     throw new DiscordMcpError('FORBIDDEN', 'The guild owner cannot be moderated.');
@@ -120,7 +131,15 @@ async function moderationGuard(ctx: ToolContext, guildId: string, userId: string
       'Members with the Administrator permission cannot be moderated.',
     );
   }
+  let member;
+  try {
+    member = await ctx.rest.getGuildMember(guildId, userId);
+  } catch (error) {
+    if (options.allowNonMember && isNotFoundError(error)) return;
+    throw error;
+  }
   const context = await roleContext(ctx, guildId);
+  if (context.isOwner) return;
   const memberTop = (member.roles ?? []).reduce(
     (best, id) => Math.max(best, context.positions.get(id) ?? -1),
     -1,
@@ -164,7 +183,7 @@ export const writeHandlers = [
   }),
 
   defineHandler(editMessage, async (input, ctx) => {
-    mentionsFor(input, ctx);
+    const allowedMentions = mentionsFor(input, ctx);
     const changed = [
       ...(input.content !== undefined ? ['content'] : []),
       ...(input.embeds !== undefined ? ['embeds'] : []),
@@ -172,6 +191,7 @@ export const writeHandlers = [
     const message = await ctx.rest.editMessage(input.channel_id, input.message_id, {
       ...(input.content !== undefined ? { content: input.content } : {}),
       ...(input.embeds !== undefined ? { embeds: input.embeds } : {}),
+      allowedMentions,
     });
     return { message: messageView(message, ctx.botUserId), changed };
   }),
@@ -190,7 +210,13 @@ export const writeHandlers = [
   }),
 
   defineHandler(createThread, async (input, ctx) => {
-    const type: 10 | 11 = input.message_id ? 10 : input.type === 'private' ? 11 : 10;
+    const type: 10 | 11 | 12 = input.message_id
+      ? ctx.resolvedChannel?.type === 5
+        ? 10
+        : 11
+      : input.type === 'private'
+        ? 12
+        : 11;
     const thread = await ctx.rest.createThread({
       channelId: input.channel_id,
       name: input.name,
@@ -217,9 +243,7 @@ export const writeHandlers = [
   }),
 
   defineHandler(pinMessage, async (input, ctx) => {
-    const message = await ctx.rest.getMessage(input.channel_id, input.message_id);
-    const own = Boolean(ctx.botUserId && message.author?.id === ctx.botUserId);
-    if (!own) await requireChannelPermission(ctx, input.channel_id, 'PIN_MESSAGES');
+    await requireChannelPermission(ctx, input.channel_id, 'PIN_MESSAGES');
     await ctx.rest.pinMessage(input.channel_id, input.message_id);
     return { channel_id: input.channel_id, message_id: input.message_id, pinned: true };
   }),
@@ -298,9 +322,9 @@ export const writeHandlers = [
 
   defineHandler(editRole, async (input, ctx) => {
     await assertGrantable(ctx, input.guild_id, input.permissions);
-    const context = ctx.botUserId ? await roleContext(ctx, input.guild_id) : null;
-    const roles = await ctx.rest.listGuildRoles(input.guild_id);
-    const role = roles.find((candidate) => candidate.id === input.role_id);
+    assertBotIdentity(ctx.botUserId);
+    const context = await roleContext(ctx, input.guild_id);
+    const role = context.roles.find((candidate) => candidate.id === input.role_id);
     if (!role) throw new DiscordMcpError('NOT_FOUND', 'No role with this ID exists in this guild.');
     if (role.managed || role.id === input.guild_id) {
       throw new DiscordMcpError(
@@ -308,7 +332,7 @@ export const writeHandlers = [
         'Managed roles and the @everyone role cannot be edited.',
       );
     }
-    if (context) assertBotAbove(context, context.positions.get(role.id) ?? -1, 'this role');
+    assertBotAbove(context, context.positions.get(role.id) ?? -1, 'this role');
     const changed = (['name', 'permissions', 'color', 'hoist', 'mentionable'] as const).filter(
       (key) => input[key] !== undefined,
     );
@@ -363,7 +387,7 @@ export const writeHandlers = [
   }),
 
   defineHandler(banMember, async (input, ctx) => {
-    await moderationGuard(ctx, input.guild_id, input.user_id);
+    await moderationGuard(ctx, input.guild_id, input.user_id, { allowNonMember: true });
     await ctx.rest.banMember(input.guild_id, input.user_id, {
       deleteMessageSeconds: input.delete_message_seconds,
       reason: input.reason,

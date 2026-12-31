@@ -6,7 +6,7 @@ const has = (mentions: AllowedMentions, key: string): boolean =>
   Object.prototype.hasOwnProperty.call(mentions, key);
 
 describe('checkMentions — deny mode', () => {
-  it('emits exactly parse:[users] with no users/roles keys even when the caller supplies users', () => {
+  it('preserves an explicit user allow-list instead of widening it to every user', () => {
     const verdict = checkMentions(
       {
         content: 'hello <@123456789012345678>',
@@ -17,10 +17,17 @@ describe('checkMentions — deny mode', () => {
 
     expect(verdict).toEqual({
       ok: true,
+      allowedMentions: { users: ['123456789012345678'], repliedUser: false },
+    });
+    expect(verdict.ok && has(verdict.allowedMentions, 'parse')).toBe(false);
+    expect(verdict.ok && has(verdict.allowedMentions, 'roles')).toBe(false);
+  });
+
+  it('emits exactly parse:[users] when no explicit user list is supplied', () => {
+    expect(checkMentions({}, 'deny')).toEqual({
+      ok: true,
       allowedMentions: { parse: ['users'], repliedUser: false },
     });
-    expect(verdict.ok && has(verdict.allowedMentions, 'users')).toBe(false);
-    expect(verdict.ok && has(verdict.allowedMentions, 'roles')).toBe(false);
   });
 
   it('denies mass mention tokens in content', () => {

@@ -28,9 +28,13 @@ export const MAX_GROWTH_DAYS = 365;
 const IsoDate = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'expected YYYY-MM-DD')
-  .refine((value) => Number.isFinite(Date.parse(`${value}T00:00:00Z`)), {
-    message: 'not a real calendar date',
-  });
+  .refine(
+    (value) => {
+      const parsed = new Date(`${value}T00:00:00Z`);
+      return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+    },
+    { message: 'not a real calendar date' },
+  );
 
 const Granularity = z.enum(['day', 'week', 'month']);
 const DAY_MS = 24 * 60 * 60 * 1000;

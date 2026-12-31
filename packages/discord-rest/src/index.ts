@@ -37,8 +37,8 @@ import { parsePermissionBits } from '@discord-mcp/contracts';
 
 export const DISCORD_API_BASE_URL = 'https://discord.com/api/v10';
 export const CLIENT_VERSION = '0.1.0';
-/** Discord requires `DiscordBot (url, version)`; the URL only identifies the operator. */
-export const USER_AGENT = `DiscordBot (https://discord-mcp.invalid/client, ${CLIENT_VERSION})`;
+/** Discord requires `DiscordBot (url, version)`; the URL identifies the project. */
+export const USER_AGENT = `DiscordBot (https://github.com/20Youssef10/discord-mcp, ${CLIENT_VERSION})`;
 
 /** Discord epoch (2015-01-01) used to derive timestamps from snowflake ids. */
 export const DISCORD_EPOCH_MS = 1_420_070_400_000;
@@ -161,6 +161,7 @@ interface BucketState {
 /** Per-bucket limiter driven by Discord's headers; also holds the global lock. */
 export class RateLimiter {
   private readonly buckets = new Map<string, BucketState>();
+  private readonly locks = new Map<string, Promise<void>>();
   private globalResetAt = 0;
   private readonly sleep: (milliseconds: number) => Promise<void>;
   private readonly now: () => number;
@@ -171,19 +172,36 @@ export class RateLimiter {
   }
 
   async waitFor(key: string, maxWaitMs: number): Promise<void> {
-    const now = this.now();
-    const bucket = this.buckets.get(key);
-    const bucketDelay = bucket && bucket.remaining <= 0 ? bucket.resetAt - now : 0;
-    const delay = Math.max(this.globalResetAt - now, bucketDelay);
-    if (delay <= 0) return;
-    if (delay > maxWaitMs) {
-      throw new DiscordMcpError(
-        'DISCORD_RATE_LIMITED',
-        `Discord rate limit: retry in about ${Math.ceil(delay / 1000)} seconds.`,
-        { retryable: true, details: { retry_after_ms: Math.ceil(delay) } },
-      );
+    // Serialise callers per bucket so parallel requests observe each other's remaining budget.
+    const previous = this.locks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => gate);
+    this.locks.set(key, tail);
+    await previous;
+    try {
+      const now = this.now();
+      const bucket = this.buckets.get(key);
+      const bucketDelay = bucket && bucket.remaining <= 0 ? bucket.resetAt - now : 0;
+      const delay = Math.max(this.globalResetAt - now, bucketDelay);
+      if (delay > 0) {
+        if (delay > maxWaitMs) {
+          throw new DiscordMcpError(
+            'DISCORD_RATE_LIMITED',
+            `Discord rate limit: retry in about ${Math.ceil(delay / 1000)} seconds.`,
+            { retryable: true, details: { retry_after_ms: Math.ceil(delay) } },
+          );
+        }
+        await this.sleep(delay + 25);
+      }
+      const current = this.buckets.get(key);
+      if (current && current.remaining > 0) current.remaining -= 1;
+    } finally {
+      release();
+      if (this.locks.get(key) === tail) this.locks.delete(key);
     }
-    await this.sleep(delay + 25);
   }
 
   update(key: string, headers: Headers, retryAfterMs?: number, global = false): void {
@@ -224,6 +242,7 @@ export class DiscordRestClient implements DiscordRestPort {
   private readonly limiter: RateLimiter;
   private readonly cache = new Map<string, { expiresAt: number; value: unknown }>();
   private readonly bucketHashes = new Map<string, string>();
+  private static readonly MAX_CACHE_ENTRIES = 1_000;
 
   constructor(options: DiscordRestOptions) {
     if (!options.token) throw new Error('DiscordRestClient needs a bot token');
@@ -253,6 +272,7 @@ export class DiscordRestClient implements DiscordRestPort {
     if (method === 'GET' && init.cacheKey) {
       const hit = this.cache.get(init.cacheKey);
       if (hit && hit.expiresAt > now()) return hit.value as T;
+      if (hit) this.cache.delete(init.cacheKey);
     }
     const headers: Record<string, string> = {
       Authorization: `Bot ${this.token}`,
@@ -264,7 +284,7 @@ export class DiscordRestClient implements DiscordRestPort {
       headers['Content-Type'] = 'application/json';
       payload = JSON.stringify(init.body);
     }
-    if (init.reason) headers['X-Audit-Log-Reason'] = init.reason.slice(0, 512);
+    if (init.reason) headers['X-Audit-Log-Reason'] = encodeReason(init.reason);
 
     for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
       const hash = this.bucketHashes.get(route);
@@ -355,8 +375,7 @@ export class DiscordRestClient implements DiscordRestPort {
       const raw = response.status === 204 ? undefined : await response.json();
       const value = normalize(raw) as T;
       if (init.invalidate) for (const prefix of init.invalidate) this.invalidatePrefix(prefix);
-      if (method === 'GET' && init.cacheKey)
-        this.cache.set(init.cacheKey, { expiresAt: now() + this.cacheTtlMs, value });
+      if (method === 'GET' && init.cacheKey) this.cacheSet(init.cacheKey, value, now());
       return value;
     }
     throw new DiscordMcpError('DISCORD_API_ERROR', 'Discord request failed.');
@@ -364,6 +383,18 @@ export class DiscordRestClient implements DiscordRestPort {
 
   private invalidatePrefix(prefix: string): void {
     for (const key of [...this.cache.keys()]) if (key.startsWith(prefix)) this.cache.delete(key);
+  }
+
+  private cacheSet(key: string, value: unknown, now: number): void {
+    if (this.cacheTtlMs <= 0) return;
+    for (const [existingKey, entry] of this.cache) {
+      if (entry.expiresAt <= now) this.cache.delete(existingKey);
+    }
+    if (this.cache.size >= DiscordRestClient.MAX_CACHE_ENTRIES) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest !== undefined) this.cache.delete(oldest);
+    }
+    this.cache.set(key, { expiresAt: now + this.cacheTtlMs, value });
   }
 
   // ---- identity and guilds ---------------------------------------------------------------
@@ -507,10 +538,16 @@ export class DiscordRestClient implements DiscordRestPort {
   editMessage(
     channelId: string,
     messageId: string,
-    body: { content?: string; embeds?: EmbedInput[] },
+    body: { content?: string; embeds?: EmbedInput[]; allowedMentions?: AllowedMentions },
   ): Promise<DiscordMessage> {
+    const payload: Record<string, unknown> = {};
+    if (body.content !== undefined) payload.content = body.content;
+    if (body.embeds !== undefined) payload.embeds = body.embeds;
+    if (body.allowedMentions !== undefined) {
+      payload.allowed_mentions = toDiscordMentions(body.allowedMentions);
+    }
     return this.request<DiscordMessage>('PATCH', `/channels/${channelId}/messages/${messageId}`, {
-      body,
+      body: payload,
     });
   }
 
@@ -524,7 +561,7 @@ export class DiscordRestClient implements DiscordRestPort {
     channelId: string;
     name: string;
     messageId?: string;
-    type?: 10 | 11;
+    type?: 10 | 11 | 12;
     autoArchiveDuration?: 60 | 1440 | 4320 | 10080;
     rateLimitPerUser?: number;
   }): Promise<DiscordChannel> {
@@ -631,7 +668,8 @@ export class DiscordRestClient implements DiscordRestPort {
     params: { deleteMessageSeconds?: number; reason?: string } = {},
   ): Promise<void> {
     await this.request<undefined>('PUT', `/guilds/${guildId}/bans/${userId}`, {
-      body: { delete_message_seconds: params.deleteMessageSeconds ?? 0, reason: params.reason },
+      body: { delete_message_seconds: params.deleteMessageSeconds ?? 0 },
+      reason: params.reason,
     });
   }
 
@@ -741,11 +779,10 @@ export class DiscordRestClient implements DiscordRestPort {
     targetChannelId: string,
     reason?: string,
   ): Promise<{ webhook_id: string }> {
-    return this.request<{ webhook_id: string }>(
-      'PUT',
-      `/channels/${sourceChannelId}/followers/${targetChannelId}`,
-      { reason },
-    );
+    return this.request<{ webhook_id: string }>('POST', `/channels/${sourceChannelId}/followers`, {
+      body: { webhook_channel_id: targetChannelId },
+      reason,
+    });
   }
 
   async addReaction(channelId: string, messageId: string, emoji: string): Promise<void> {
@@ -770,6 +807,22 @@ export class DiscordRestClient implements DiscordRestPort {
 /** Reaction emojis travel in the URL path: escape everything, then restore the `name:id` colons. */
 function encodeEmoji(emoji: string): string {
   return encodeURIComponent(emoji).replace(/%3A/gi, ':');
+}
+
+/** URL-encode an audit-log reason, truncating by code point so no percent escape is split. */
+function encodeReason(reason: string): string {
+  let out = '';
+  for (const char of reason) {
+    let encoded: string;
+    try {
+      encoded = encodeURIComponent(char);
+    } catch {
+      encoded = '%EF%BF%BD';
+    }
+    if (out.length + encoded.length > 512) break;
+    out += encoded;
+  }
+  return out;
 }
 
 const CHANNEL_KIND_TO_DISCORD: Record<CreateChannelBody['type'], number> = {

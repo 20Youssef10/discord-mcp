@@ -19,6 +19,10 @@ export function hasScope(
 }
 
 /** Every required scope the caller lacks; empty when the caller holds all of them. */
-export function missingScopes(granted: readonly string[], required: readonly string[]): string[] {
-  return required.filter((scope) => !granted.includes(scope) && !granted.includes(WILDCARD_SCOPE));
+export function missingScopes(
+  granted: readonly string[],
+  required: readonly string[],
+  options: ScopeOptions = {},
+): string[] {
+  return required.filter((scope) => !hasScope(granted, scope, options));
 }

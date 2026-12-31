@@ -14,7 +14,7 @@ import {
   listGuilds,
   listRoles,
 } from '@discord-mcp/contracts';
-import type { PolicyEngine } from '@discord-mcp/policy';
+import type { PolicyEngine, PolicyOutcome } from '@discord-mcp/policy';
 import type { AuditService } from '@discord-mcp/audit';
 import type { AnalyticsService } from '@discord-mcp/analytics';
 import type { AutomationService } from '@discord-mcp/automation';
@@ -43,10 +43,8 @@ export class ResourceReader {
   /** Returns the JSON text of a resource, or throws an `Error` with a safe message. */
   async read(principal: Principal, uri: string): Promise<string> {
     const { policy, audit, rest, analytics, automation } = this.deps;
-    const parts = uri
-      .replace(/^discord:\/\//, '')
-      .split('/')
-      .filter(Boolean);
+    if (!uri.startsWith('discord://')) throw new Error(`Unknown resource URI: ${uri}`);
+    const parts = uri.slice('discord://'.length).split('/').filter(Boolean);
     const [head, id, ...tailParts] = parts;
     const tail = tailParts.join('/');
     const guildId = head === 'guilds' && id && SNOWFLAKE.test(id) ? id : null;
@@ -57,6 +55,7 @@ export class ResourceReader {
     let resolvedGuildId = guildId;
     /** Set from the policy evaluation below, before `load()` is invoked. */
     let evaluatedGuildConfig: GuildConfig | null = null;
+    let preDenied: PolicyOutcome | null = null;
     if (key === 'guilds::') {
       spec = listGuilds;
       load = async () => {
@@ -90,22 +89,39 @@ export class ResourceReader {
       };
     } else if (key === 'jobs:{id}:') {
       spec = listAnnouncementJobs;
-      load = async () => toJobView(await automation.get(id ?? ''));
+      // Check scopes/profile/flags before reading the job, so an unauthorized caller cannot
+      // probe job existence through the resource URI.
+      const pre = await policy.evaluate({
+        principal,
+        tool: spec,
+        guildId: null,
+        channelId: null,
+      });
+      if (pre.ok) {
+        const job = await automation.get(id ?? '');
+        resolvedGuildId = job.guildId;
+        load = async () => toJobView(job);
+      } else {
+        preDenied = pre;
+        load = async () => undefined;
+      }
     } else {
       throw new Error(`Unknown resource URI: ${uri}`);
     }
 
-    if (key === 'jobs:{id}:') resolvedGuildId = (await automation.get(id ?? '')).guildId;
-    const outcome = await policy.evaluate({
-      principal,
-      tool: spec,
-      guildId: resolvedGuildId,
-      channelId: null,
-    });
+    const outcome =
+      preDenied ??
+      (await policy.evaluate({
+        principal,
+        tool: spec,
+        guildId: resolvedGuildId,
+        channelId: null,
+      }));
     await audit.record({
       principalId: principal.id,
       toolName: spec.name,
       guildId: resolvedGuildId,
+      resourceId: resolvedGuildId ?? id ?? null,
       riskLevel: 'read',
       decision: outcome.ok ? 'allowed' : 'denied',
       result: outcome.ok ? 'success' : 'rejected',

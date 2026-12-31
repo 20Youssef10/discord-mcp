@@ -10,6 +10,9 @@ import type { Config, Container } from '@discord-mcp/runtime';
 /** Hard ceiling for draining connections during shutdown. */
 export const SHUTDOWN_TIMEOUT_MS = 5_000;
 
+/** Retention is expensive: run it hourly rather than on every scheduler tick. */
+export const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
+
 /**
  * Resolves once every in-flight response has finished, or after `timeoutMs`.
  * `server.close()` alone only stops accepting new connections; awaiting its
@@ -27,7 +30,10 @@ export function closeServerWithin(
       clearTimeout(timer);
       resolve();
     };
-    const timer = setTimeout(finish, timeoutMs);
+    const timer = setTimeout(() => {
+      server.closeAllConnections?.();
+      finish();
+    }, timeoutMs);
     timer.unref();
     server.close(finish);
   });
@@ -40,18 +46,30 @@ export interface ShutdownDeps {
   /** Injected so tests can assert exit order without killing the runner. */
   readonly exit: (code: number) => void;
   readonly timeoutMs?: number;
+  /** Called once at shutdown start, before draining (for example to clear timers). */
+  readonly onShutdown?: () => void;
 }
 
 /** Drain HTTP, close the MCP app and storage, then exit. Never hangs past the deadline. */
 export function createShutdown(deps: ShutdownDeps): () => Promise<void> {
-  return async () => {
-    try {
-      await closeServerWithin(deps.server, deps.timeoutMs);
-      await deps.closeApp();
-      await deps.closeContainer();
-    } finally {
-      deps.exit(0);
-    }
+  let inFlight: Promise<void> | null = null;
+  return () => {
+    if (inFlight) return inFlight;
+    inFlight = (async () => {
+      try {
+        try {
+          deps.onShutdown?.();
+        } catch {
+          // Timer cleanup must never prevent draining the server.
+        }
+        await closeServerWithin(deps.server, deps.timeoutMs);
+        await deps.closeApp();
+        await deps.closeContainer();
+      } finally {
+        deps.exit(0);
+      }
+    })();
+    return inFlight;
   };
 }
 
@@ -82,21 +100,39 @@ export function createSchedulerTick(
   logger: Logger,
   config: Config,
 ): () => void {
+  let inFlight = false;
+  let lastRetentionAt: number | null = null;
   return () => {
-    void container.runner
-      .runDueJobs()
-      .catch((error: unknown) => logger.warn('job run failed', { error }));
+    if (inFlight) return;
+    inFlight = true;
+    const tasks: Promise<unknown>[] = [];
+    tasks.push(
+      container.runner
+        .runDueJobs()
+        .catch((error: unknown) => logger.warn('job run failed', { error })),
+    );
     if (config.analyticsDailySnapshot) {
-      void container.snapshots
-        .runIfDue([...config.allowedGuildIds])
-        .catch((error: unknown) => logger.warn('snapshot run failed', { error }));
+      tasks.push(
+        container.snapshots
+          .runIfDue([...config.allowedGuildIds])
+          .catch((error: unknown) => logger.warn('snapshot run failed', { error })),
+      );
     }
     // Single-scheduler ownership: periodic retention belongs to this one tick,
     // which is owned by the HTTP service OR the gateway worker, never both.
     // Running both against one storage file would double-purge and race.
-    void container
-      .runRetention()
-      .then((counts) => logger.info('retention purge complete', { ...counts }))
-      .catch((error: unknown) => logger.warn('retention purge failed', { error }));
+    const now = Date.now();
+    if (lastRetentionAt === null || now - lastRetentionAt >= RETENTION_INTERVAL_MS) {
+      lastRetentionAt = now;
+      tasks.push(
+        container
+          .runRetention()
+          .then((counts) => logger.info('retention purge complete', { ...counts }))
+          .catch((error: unknown) => logger.warn('retention purge failed', { error })),
+      );
+    }
+    void Promise.allSettled(tasks).finally(() => {
+      inFlight = false;
+    });
   };
 }

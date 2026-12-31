@@ -131,7 +131,7 @@ function errorEnvelope(error: DiscordMcpError): { envelope: ToolEnvelope; status
 }
 
 /** Discord's 401/403 failures mean the bot token cannot be trusted for identity purposes. */
-function isAuthShapedError(error: unknown): boolean {
+export function isAuthShapedError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const candidate = error as {
     status?: unknown;
@@ -199,6 +199,7 @@ export class ToolExecutor {
     profile: Profile,
     profileRank: Readonly<Record<Profile, number>>,
     scopes?: readonly string[],
+    principalKind?: Principal['kind'],
   ): ToolSpec[] {
     return this.specs().filter((spec) => {
       if (
@@ -211,7 +212,9 @@ export class ToolExecutor {
       if (profileRank[spec.minProfile] > profileRank[profile]) return false;
       if (
         scopes !== undefined &&
-        !hasScope(scopes, spec.scopes, { allowWildcard: scopes.includes('*') })
+        !hasScope(scopes, spec.scopes, {
+          allowWildcard: scopes.includes('*') && principalKind !== 'oidc',
+        })
       ) {
         return false;
       }
@@ -265,12 +268,27 @@ export class ToolExecutor {
       result: 'rejected',
       guildId: null,
     });
-    if (!entry) return notFound(toolName);
+    if (!entry) {
+      await this.audit.record({
+        principalId: principal.id,
+        toolName,
+        guildId: null,
+        resourceId: null,
+        riskLevel: 'read',
+        decision: 'denied',
+        result: 'rejected',
+        correlationId,
+        metadata: { code: 'NOT_FOUND' },
+      });
+      await this.analytics.recordToolCall(null, { ok: false, code: 'NOT_FOUND' });
+      return notFound(toolName);
+    }
     const { spec } = entry;
     let decision: ToolDecision = 'allowed';
     let result: ToolResult = 'success';
     let guildId: string | null = null;
     let channelId: string | null = null;
+    let resourceId: string | null = null;
     let discordStatus: number | null = null;
     let profile: Profile | null = null;
     let envelope: ToolEnvelope;
@@ -290,11 +308,37 @@ export class ToolExecutor {
       const args = parsed.data as Record<string, unknown>;
       guildId = typeof args.guild_id === 'string' ? args.guild_id : null;
       channelId = typeof args.channel_id === 'string' ? args.channel_id : null;
+      resourceId =
+        channelId ??
+        guildId ??
+        (typeof args.message_id === 'string'
+          ? args.message_id
+          : typeof args.user_id === 'string'
+            ? args.user_id
+            : typeof args.role_id === 'string'
+              ? args.role_id
+              : typeof args.event_id === 'string'
+                ? args.event_id
+                : typeof args.job_id === 'string'
+                  ? args.job_id
+                  : null);
 
-      // Learn the guild of channel-addressed tools before any policy decision.
+      // Learn the guild of channel-addressed tools before any policy decision. The caller's
+      // scopes, profile ceiling and feature flags are checked first so an unauthorized caller
+      // cannot probe channel existence or spend Discord rate limit on the lookup.
       let resolvedChannel: DiscordChannel | null = null;
       if (CHANNEL_ONLY_TOOLS.has(spec.name)) {
         if (!channelId) throw new DiscordMcpError('VALIDATION_FAILED', 'channel_id is required.');
+        const pre = await this.policy.evaluate({
+          principal,
+          tool: spec,
+          guildId: null,
+          channelId: null,
+        });
+        if (!pre.ok) {
+          decision = 'denied';
+          throw new DiscordMcpError(pre.code, pre.message, { details: pre.details });
+        }
         resolvedChannel = await this.rest.getChannel(channelId);
         if (!resolvedChannel.guild_id) {
           throw new DiscordMcpError(
@@ -304,6 +348,16 @@ export class ToolExecutor {
         }
         guildId = resolvedChannel.guild_id;
       } else if (spec.name === 'discord_schedule_announcement' && channelId && guildId) {
+        const pre = await this.policy.evaluate({
+          principal,
+          tool: spec,
+          guildId,
+          channelId,
+        });
+        if (!pre.ok) {
+          decision = 'denied';
+          throw new DiscordMcpError(pre.code, pre.message, { details: pre.details });
+        }
         resolvedChannel = await this.rest.getChannel(channelId);
         if (resolvedChannel.guild_id !== guildId) {
           throw new DiscordMcpError(
@@ -351,6 +405,10 @@ export class ToolExecutor {
         isChannelAllowed: (id: string) => this.policy.isChannelAllowed(id, outcome.guildConfig),
       };
 
+      // Permission preflight runs before confirmation tokens are consumed or issued, so a
+      // human-approved token is not burned by an action the bot cannot perform anyway.
+      await runPermissionPreflight(spec, args, ctx);
+
       if (spec.requiresConfirmation) {
         const token =
           typeof args.confirmation_token === 'string' ? args.confirmation_token : undefined;
@@ -391,6 +449,7 @@ export class ToolExecutor {
             result,
             guildId,
             channelId,
+            resourceId,
             discordStatus,
             correlationId,
             startedAt,
@@ -401,7 +460,6 @@ export class ToolExecutor {
         }
       }
 
-      await runPermissionPreflight(spec, args, ctx);
       const data = await entry.handler(args, ctx);
       const valid = spec.output.safeParse(data);
       if (!valid.success) {
@@ -441,6 +499,7 @@ export class ToolExecutor {
       result,
       guildId,
       channelId,
+      resourceId,
       discordStatus,
       correlationId,
       startedAt,
@@ -457,6 +516,7 @@ export class ToolExecutor {
     result: ToolResult,
     guildId: string | null,
     channelId: string | null,
+    resourceId: string | null,
     discordStatus: number | null,
     correlationId: string,
     startedAt: number,
@@ -467,7 +527,7 @@ export class ToolExecutor {
       principalId: principal.id,
       toolName: spec.name,
       guildId,
-      resourceId: channelId,
+      resourceId,
       riskLevel: spec.risk,
       decision,
       result,

@@ -1,8 +1,8 @@
 # discord-mcp
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server for Discord communities: 50 tools, 4 prompts and 6 resource templates for guilds, channels, messages, members, roles, scheduled events, audit logs, analytics, scheduled announcements and the bot account itself (identity, global user lookup, opt-in direct messages, leave guild, prune, bulk delete, reactions, crossposts).
+A [Model Context Protocol](https://modelcontextprotocol.io) server for Discord communities: 50 tools, 4 prompts, 1 static resource and 5 resource templates for guilds, channels, messages, members, roles, scheduled events, audit logs, analytics, scheduled announcements and the bot account itself (identity, global user lookup, opt-in direct messages, leave guild, prune, bulk delete, reactions, crossposts).
 
-It is platform neutral: standard Node.js (22.13 or newer), stdio or self-hosted Streamable HTTP, SQLite or in-memory storage, no vendor-specific runtime. It runs on Linux, macOS and Windows, bare metal, a container or any Node host.
+It is platform neutral: standard Node.js (22.18 or newer), stdio or self-hosted Streamable HTTP, SQLite or in-memory storage, no vendor-specific runtime. It runs on Linux, macOS and Windows, bare metal, a container or any Node host.
 
 ## How it is organised
 
@@ -11,7 +11,7 @@ It is platform neutral: standard Node.js (22.13 or newer), stdio or self-hosted 
 | Contracts | `packages/contracts` | Tool catalog (Zod schemas), permission bits, ports, error codes |
 | Adapters | `packages/discord-rest`, `packages/storage`, `packages/discord-gateway` | Discord REST v10 client, SQLite / memory storage, Gateway worker |
 | Domain | `packages/policy`, `packages/audit`, `packages/analytics`, `packages/automation` | Authorization chain, audit trail, daily metrics, scheduled announcements |
-| Core | `packages/core` | Tool executor, 37 handlers, resources, prompts, job runner |
+| Core | `packages/core` | Tool executor, 50 handlers, resources, prompts, job runner |
 | Transport | `packages/mcp`, `packages/runtime` | MCP server factory, HTTP pipeline, auth, configuration, composition root |
 | Apps | `apps/mcp-stdio`, `apps/mcp-http`, `apps/discord-gateway` | Entry points |
 
@@ -19,7 +19,7 @@ The design is described in [docs/plan-and-architecture.md](docs/plan-and-archite
 
 ## Security model in one paragraph
 
-Every tool call passes the same chain: authenticated caller → MCP scope → guild allowlist → profile ceiling → feature flag → channel allowlist → per-caller overrides → confirmation for destructive actions → the bot's own Discord permissions → the Discord API. An empty guild allowlist denies every guild. The default profile is `read_only`, moderation is off, `@everyone` and mass role mentions are denied, and a confirmation token bound to the exact arguments is required before any destructive tool runs. Write tools additionally need a verified bot identity: if Discord rejects the token or cannot be reached, they abort with `DISCORD_AUTH_INVALID` or `DISCORD_API_UNAVAILABLE` instead of skipping a check; read tools are unaffected. Stored per-principal policy rows can only narrow scopes (`*` in a row never widens them), and OIDC principals never receive the `*` wildcard. `tools/list` is filtered by the caller's MCP scopes for visibility; the policy engine and executor remain the authorization boundary. There is no raw Discord proxy tool. Audit records never contain the bot token or message content.
+Every tool call passes the same chain: authenticated caller → MCP scope → guild allowlist → profile ceiling → feature flag → channel allowlist → per-caller overrides → confirmation for destructive actions → the bot's own Discord permissions → the Discord API. An empty guild allowlist denies every guild. The default profile is `read_only` and is a hard ceiling (a stored `guild_config` row can only lower it), moderation is off, `@everyone` and mass role mentions are denied, and a confirmation token bound to the exact arguments is required before any destructive tool runs. Write tools additionally need a verified bot identity: if Discord rejects the token or cannot be reached, they abort with `DISCORD_AUTH_INVALID` or `DISCORD_API_UNAVAILABLE` instead of skipping a check; read tools are unaffected. Stored per-principal policy rows can only narrow scopes (`*` in a row never widens them), and OIDC principals never receive the `*` wildcard. `tools/list` is filtered by the caller's MCP scopes for visibility; the policy engine and executor remain the authorization boundary. There is no raw Discord proxy tool. Audit records never contain the bot token or message content.
 
 ## Quick start
 
@@ -68,29 +68,36 @@ Client configuration for HTTP clients (for example Claude Code):
 claude mcp add --transport http discord https://mcp.example.com/mcp --header "Authorization: Bearer <token>"
 ```
 
-`MCP_AUTH_MODE=none` is refused unless the host is loopback. Static tokens are a JSON array `[{"token":"<at least 16 chars>","principal":"alice","scopes":["discord.guilds.read","discord.channels.read"]}]` or a path to a file with that JSON. `MCP_AUTH_MODE=oidc` accepts access tokens from your identity provider (`MCP_OIDC_ISSUER`, optional `MCP_OIDC_AUDIENCE`); the server publishes the protected-resource metadata under `/.well-known/oauth-protected-resource`. Callers authenticated by OIDC never receive the `*` wildcard.
+`MCP_AUTH_MODE=none` is refused unless the host is loopback. Static tokens are a JSON array `[{"token":"<at least 16 chars>","principal":"alice","scopes":["discord.guilds.read","discord.channels.read"]}]` or a path to a file with that JSON. `MCP_AUTH_MODE=oidc` accepts access tokens from your identity provider (`MCP_OIDC_ISSUER`, optional `MCP_OIDC_AUDIENCE`); the server publishes the protected-resource metadata under `/.well-known/oauth-protected-resource`. Callers authenticated by OIDC never receive the `*` wildcard. In `static` and `oidc` modes, `/metrics` requires a bearer token too. Browser clients that need CORS must sit behind a reverse proxy that adds CORS headers and answers `OPTIONS` preflight requests; the server itself emits no CORS headers.
 
 ### Docker
 
 ```bash
 docker build -t discord-mcp .
-docker run -p 3000:3000 --env-file .env -v discord-mcp-data:/data discord-mcp
+# The image binds 0.0.0.0 inside the container, so configure static or OIDC auth.
+docker run -p 3000:3000 --env-file .env -v discord-mcp-data:/data \
+  -e MCP_AUTH_MODE=static -e MCP_STATIC_TOKENS='[{"token":"<at-least-16-chars>","principal":"alice","scopes":["discord.guilds.read"]}]' \
+  discord-mcp
 ```
+
+`MCP_HTTP_HOST=0.0.0.0` is baked into the image; `MCP_AUTH_MODE=none` is refused on a non-loopback host. The image also ships a `HEALTHCHECK` against `GET /healthz`.
 
 ## Configuration reference
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `NODE_ENV` | `development` | Informational environment label |
 | `DISCORD_BOT_TOKEN` | required | Bot token; sent only to `https://discord.com/api/v10` |
 | `DISCORD_APPLICATION_ID` | unset | Application id, informational |
-| `DISCORD_DEFAULT_PROFILE` | `read_only` | Ceiling for every caller: `read_only`, `community_ops`, `admin` |
-| `DISCORD_ALLOWED_GUILD_IDS` | empty | Guild allowlist; empty denies all |
-| `DISCORD_ALLOWED_CHANNEL_IDS` | empty | Channel allowlist; empty allows every channel of an allowed guild |
+| `DISCORD_DEFAULT_PROFILE` | `read_only` | Hard profile ceiling for every caller: `read_only`, `community_ops`, `admin`; a stored guild row can only lower it |
+| `DISCORD_ALLOWED_GUILD_IDS` | empty | Guild allowlist; empty denies all; invalid IDs stop startup |
+| `DISCORD_ALLOWED_CHANNEL_IDS` | empty | Channel allowlist; empty allows every channel of an allowed guild; invalid IDs stop startup |
 | `DISCORD_ENFORCE_GUILD_ALLOWLIST` | `true` | `false` disables the guild allowlist (only for a single trusted guild) |
 | `DISCORD_ENABLE_MODERATION` | `false` | Timeout, kick, ban, unban, prune |
 | `DISCORD_ENABLE_DIRECT_MESSAGES` | `false` | Direct-message tools (personal data; admin profile only) |
 | `DISCORD_MASS_MENTION_MODE` | `deny` | `allow` passes `@everyone` and mass mentions through |
-| `MCP_HTTP_HOST` / `MCP_HTTP_PORT` / `MCP_HTTP_PATH` | `127.0.0.1` / `3000` / `/mcp` | HTTP bind address and endpoint |
+| `DISCORD_PERMISSION_CACHE_SECONDS` | `60` | Shared TTL for cached Discord reads (guilds, channels, roles and computed permissions) |
+| `MCP_HTTP_HOST` / `MCP_HTTP_PORT` / `MCP_HTTP_PATH` | `127.0.0.1` / `3000` / `/mcp` | HTTP bind address and endpoint (`0.0.0.0` in Docker; needs auth) |
 | `MCP_HTTP_PUBLIC_URL` | derived | External endpoint URL (behind a proxy) |
 | `MCP_HTTP_ALLOWED_HOSTS` / `MCP_HTTP_ALLOWED_ORIGINS` | loopback values | Extra accepted `Host`/`Origin` **hostnames** (no scheme, no port; DNS rebinding protection) |
 | `MCP_HTTP_MAX_BODY_BYTES` / `MCP_HTTP_REQUEST_TIMEOUT_MS` | `1048576` / `15000` | Request limits |
@@ -98,18 +105,20 @@ docker run -p 3000:3000 --env-file .env -v discord-mcp-data:/data discord-mcp
 | `MCP_AUTH_MODE` | `none` | `none` (loopback only), `static`, `oidc` |
 | `MCP_STATIC_TOKENS` | unset | Static bearer tokens (JSON or file path) |
 | `MCP_OIDC_ISSUER` / `MCP_OIDC_JWKS_URI` / `MCP_OIDC_AUDIENCE` | unset | OIDC verification |
+| `MCP_LOCAL_PRINCIPAL_ID` | `local` | Principal id of the local operator |
 | `MCP_LOCAL_SCOPES` | `*` | Scopes of the local operator identity |
 | `STORAGE_PATH` | empty | SQLite file; empty or `:memory:` keeps state in memory |
 | `AUDIT_RETENTION_DAYS` / `ANALYTICS_RETENTION_DAYS` | `90` / `365` | Retention |
+| `ANALYTICS_DAILY_SNAPSHOT` | `true` | Record daily member/presence snapshots while a scheduler runs |
 | `CONFIRMATION_TTL_SECONDS` | `120` | Lifetime of a confirmation token (single use) |
 | `AUTOMATION_MAX_SCHEDULE_AHEAD_HOURS` | `720` | How far an announcement may be scheduled |
-| `AUTOMATION_POLL_INTERVAL_MS` | `1000` | Scheduler tick |
+| `AUTOMATION_POLL_INTERVAL_MS` | `1000` | Scheduler tick (retention runs hourly) |
 | `ENABLE_GATEWAY` | `false` | Required for the Gateway worker app |
-| `ENABLE_INTENT_MESSAGE_CONTENT` / `ENABLE_INTENT_GUILD_MEMBERS` | `false` | Privileged intents (also enabled in the developer portal) |
+| `ENABLE_INTENT_MESSAGE_CONTENT` / `ENABLE_INTENT_GUILD_MEMBERS` | `false` | Privileged intents (also enabled in the developer portal; the Gateway worker only uses structural intents) |
 | `ENABLE_INTENT_GUILD_PRESENCES` | refused | The server does not use presence data |
 | `LOG_LEVEL` / `LOG_FORMAT` | `info` / `json` | Logs go to stderr only |
 
-Unknown values, an empty token, `none` auth on a non-loopback host, static mode without tokens and `http://` OIDC issuers on a non-loopback address all stop the process with a list of problems.
+Unknown values, an empty token, `none` auth on a non-loopback host, static mode without tokens, malformed `MCP_HTTP_PUBLIC_URL`, `MCP_HTTP_PATH` without a leading `/`, invalid allowlist snowflakes and `http://` OIDC issuers on a non-loopback address all stop the process with a list of problems.
 
 ## Tools
 
@@ -171,7 +180,7 @@ Beyond the wire protocol, for agent and client compatibility:
 
 ## Verification
 
-This delivery was checked on Linux with Node v24.22.2. `npm run check` is green in all four stages: the TypeScript compiler reports 0 errors, eslint reports 0 problems, Prettier finds no differences, and vitest passes 139 of 139 tests across 29 files (about 64.5% statement coverage), including the security, protocol, retention, tools/list and shutdown suites. `npm run build` bundles all three apps with esbuild, and both transports answer smoke requests: stdio and HTTP both return `instructions` and list tools (15 at the default `read_only` profile), and HTTP serves `GET /healthz`, returns `401` for a wrong bearer token and completes `initialize` and `tools/list` with a static token. No request was sent to the live Discord API: the REST client is tested against a mock `fetch` and the executor against a fake REST port, so real rate limiting, permissions and intents are covered only as far as the documented behaviour goes.
+This delivery was checked on Linux with Node v26.15.1 (engine floor: Node 22.18). `npm run check` is green in all four stages: the TypeScript compiler reports 0 errors, eslint reports 0 problems, Prettier finds no differences, and vitest passes 205 of 205 tests across 33 files (about 75.5% statement coverage), including the security, protocol, retention, tools/list and shutdown suites. `npm run build` bundles all three apps with esbuild, and both transports answer smoke requests: stdio and HTTP both return `instructions` and list tools (15 at the default `read_only` profile), and HTTP serves `GET /healthz`, returns `401` for a wrong bearer token and completes `initialize` and `tools/list` with a static token. No request was sent to the live Discord API: the REST client is tested against a mock `fetch` and the executor against a fake REST port, so real rate limiting, permissions and intents are covered only as far as the documented behaviour goes.
 
 Run `npm run check`. Individually: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`; `npm run build` and `npm run test:coverage` are separate. After building, `node apps/mcp-http/dist/index.js --run-due-jobs` applies pending migrations and processes due announcements once. `npm run storage:migrate` migrates a SQLite file without starting a server.
 

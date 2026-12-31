@@ -40,6 +40,39 @@ describe('loadConfig', () => {
     expect(loadConfig(baseEnv({ MCP_HTTP_HOST: 'localhost' })).auth.mode).toBe('none');
   });
 
+  it('rejects malformed allowlist snowflakes instead of failing open', () => {
+    expect(() => loadConfig(baseEnv({ DISCORD_ALLOWED_CHANNEL_IDS: '123,not-an-id' }))).toThrow(
+      ConfigError,
+    );
+    expect(() => loadConfig(baseEnv({ DISCORD_ALLOWED_GUILD_IDS: 'abc' }))).toThrow(ConfigError);
+    expect(loadConfig(baseEnv({ DISCORD_ALLOWED_GUILD_IDS: '123, 456' })).allowedGuildIds).toEqual(
+      new Set(['123', '456']),
+    );
+  });
+
+  it('reports malformed public URLs, paths and OIDC issuers as ConfigError problems', () => {
+    expect(() => loadConfig(baseEnv({ MCP_HTTP_PUBLIC_URL: 'not a url' }))).toThrow(ConfigError);
+    expect(() => loadConfig(baseEnv({ MCP_HTTP_PATH: 'mcp' }))).toThrow(ConfigError);
+    expect(() =>
+      loadConfig(baseEnv({ MCP_AUTH_MODE: 'oidc', MCP_OIDC_ISSUER: 'HTTP://issuer.example' })),
+    ).toThrow(ConfigError);
+    expect(() =>
+      loadConfig(baseEnv({ MCP_AUTH_MODE: 'oidc', MCP_OIDC_ISSUER: 'ftp://issuer.example' })),
+    ).toThrow(ConfigError);
+  });
+
+  it('only marks http loopback OIDC issuers as insecure', () => {
+    const secureLocal = loadConfig(
+      baseEnv({ MCP_AUTH_MODE: 'oidc', MCP_OIDC_ISSUER: 'https://localhost:8443' }),
+    );
+    expect(secureLocal.auth.oidc?.insecureIssuer).toBe(false);
+
+    const insecureLocal = loadConfig(
+      baseEnv({ MCP_AUTH_MODE: 'oidc', MCP_OIDC_ISSUER: 'http://127.0.0.1:40123' }),
+    );
+    expect(insecureLocal.auth.oidc?.insecureIssuer).toBe(true);
+  });
+
   it('requires and parses static tokens when authMode is static', () => {
     expect(() => loadConfig(baseEnv({ MCP_AUTH_MODE: 'static' }))).toThrow(ConfigError);
     const raw = JSON.stringify({

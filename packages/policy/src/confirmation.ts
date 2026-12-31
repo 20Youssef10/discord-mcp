@@ -105,7 +105,7 @@ export class ConfirmationService {
       };
     }
     if (approval.status !== 'pending') return invalid('The confirmation token was already used.');
-    const consumed = await this.approvals.setStatus(approval.approvalId, 'approved');
+    const consumed = await this.approvals.consume(approval.approvalId, this.clock.nowIso());
     if (!consumed) return invalid('The confirmation token was already used.');
     return { ok: true };
   }

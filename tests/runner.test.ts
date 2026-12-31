@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DiscordMcpError } from '@discord-mcp/contracts';
 import type { DiscordRestPort } from '@discord-mcp/contracts';
 import { SequenceIds } from '@discord-mcp/contracts/testing';
 import { AnalyticsService } from '@discord-mcp/analytics';
@@ -84,6 +85,42 @@ describe('background job permission preflight', () => {
     const job = await h.storage.automationJobs.get('job-1');
     expect(job?.status).toBe('failed');
     expect(job?.lastErrorCode).toBe('DISCORD_PERMISSION_MISSING');
+  });
+
+  it('retries claimed jobs when the bot identity lookup fails transiently', async () => {
+    const h = harness({
+      rest: {
+        getBotIdentity: async () => {
+          throw new Error('ECONNRESET');
+        },
+      },
+    });
+    await insertDueJob(h);
+    const { runner } = makeRunner(h);
+    const summary = await runner.runDueJobs();
+    expect(summary).toMatchObject({ claimed: 1, retried: 1, failed: 0 });
+    const job = await h.storage.automationJobs.get('job-1');
+    expect(job?.status).toBe('pending');
+    expect(job?.lastErrorCode).toBe('DISCORD_API_UNAVAILABLE');
+  });
+
+  it('fails claimed jobs with an auth error when Discord rejects the token', async () => {
+    const h = harness({
+      rest: {
+        getBotIdentity: async () => {
+          throw new DiscordMcpError('DISCORD_AUTH_INVALID', 'bad token', {
+            details: { status: 401 },
+          });
+        },
+      },
+    });
+    await insertDueJob(h);
+    const { runner } = makeRunner(h);
+    const summary = await runner.runDueJobs();
+    expect(summary).toMatchObject({ claimed: 1, failed: 1, retried: 0 });
+    const job = await h.storage.automationJobs.get('job-1');
+    expect(job?.status).toBe('failed');
+    expect(job?.lastErrorCode).toBe('DISCORD_AUTH_INVALID');
   });
 
   it('retries a snapshot on the next tick after a total failure', async () => {

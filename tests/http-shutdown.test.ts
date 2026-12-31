@@ -48,4 +48,54 @@ describe('graceful HTTP shutdown', () => {
     expect(closeContainer).toHaveBeenCalledOnce();
     expect(exit).toHaveBeenCalledWith(0);
   });
+
+  it('force-exits after the drain timeout when a request never finishes', async () => {
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const server = http.createServer(() => {
+      markStarted();
+      // Never respond: shutdown must force-close the connection at the deadline.
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('expected a TCP address');
+    const exit = vi.fn();
+    const closeApp = vi.fn(async () => undefined);
+    const closeContainer = vi.fn(async () => undefined);
+    const shutdown = createShutdown({ server, closeApp, closeContainer, exit, timeoutMs: 30 });
+    const pending = fetch(`http://127.0.0.1:${address.port}/hang`).catch(() => null);
+    await started;
+    await shutdown();
+    await pending;
+    expect(closeApp).toHaveBeenCalledOnce();
+    expect(closeContainer).toHaveBeenCalledOnce();
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('is idempotent and calls onShutdown once for duplicate signals', async () => {
+    const server = http.createServer((_req, res) => res.end('ok'));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const exit = vi.fn();
+    const closeApp = vi.fn(async () => undefined);
+    const closeContainer = vi.fn(async () => undefined);
+    const onShutdown = vi.fn();
+    const shutdown = createShutdown({
+      server,
+      closeApp,
+      closeContainer,
+      exit,
+      onShutdown,
+    });
+    const first = shutdown();
+    const second = shutdown();
+    expect(second).toBe(first);
+    await Promise.all([first, second]);
+    expect(onShutdown).toHaveBeenCalledOnce();
+    expect(closeApp).toHaveBeenCalledOnce();
+    expect(closeContainer).toHaveBeenCalledOnce();
+    expect(exit).toHaveBeenCalledOnce();
+    expect(exit).toHaveBeenCalledWith(0);
+  });
 });

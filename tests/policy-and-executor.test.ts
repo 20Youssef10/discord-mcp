@@ -200,7 +200,7 @@ describe('mention guard', () => {
 
 describe('audit and analytics', () => {
   it('records decisions without message content or tokens', async () => {
-    const h = harness();
+    const h = harness({ profile: 'admin' });
     await execute(h, 'send_message', { channel_id: CHANNEL, content: 'secret body text' });
     await execute(h, 'delete_message', { channel_id: CHANNEL, message_id: '50' });
     const events = await h.storage.audit.query({ guildId: GUILD, limit: 10 });

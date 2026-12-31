@@ -161,8 +161,16 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   const oidcIssuer = str('MCP_OIDC_ISSUER');
   if (authMode === 'oidc' && !oidcIssuer)
     problems.push('MCP_OIDC_ISSUER is required when MCP_AUTH_MODE=oidc');
-  if (oidcIssuer && oidcIssuer.startsWith('http:') && !isLoopbackUrl(oidcIssuer)) {
-    problems.push('MCP_OIDC_ISSUER must use https:// unless it is a loopback address');
+  let oidcUrl: URL | null = null;
+  if (oidcIssuer) {
+    try {
+      oidcUrl = new URL(oidcIssuer);
+    } catch {
+      problems.push('MCP_OIDC_ISSUER must be a valid URL');
+    }
+    if (oidcUrl && oidcUrl.protocol !== 'https:' && !isLoopbackUrl(oidcIssuer)) {
+      problems.push('MCP_OIDC_ISSUER must use https:// unless it is a loopback address');
+    }
   }
   if (bool('ENABLE_INTENT_GUILD_PRESENCES', false)) {
     problems.push(
@@ -181,7 +189,16 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   const host = httpHost;
   const port = int('MCP_HTTP_PORT', 3000, 1, 65_535);
   const path = str('MCP_HTTP_PATH', '/mcp') ?? '/mcp';
+  if (!path.startsWith('/')) problems.push('MCP_HTTP_PATH must start with "/"');
   const publicUrl = str('MCP_HTTP_PUBLIC_URL');
+  let publicUrlHost: string | undefined;
+  if (publicUrl) {
+    try {
+      publicUrlHost = new URL(publicUrl).hostname;
+    } catch {
+      problems.push('MCP_HTTP_PUBLIC_URL must be a valid URL');
+    }
+  }
   const normalizeHostname = (value: string): string =>
     value
       .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
@@ -192,7 +209,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       host,
       'localhost',
       ...csv('MCP_HTTP_ALLOWED_HOSTS').map(normalizeHostname),
-      ...(publicUrl ? [new URL(publicUrl).hostname] : []),
+      ...(publicUrlHost ? [publicUrlHost] : []),
     ]),
   ];
   const allowedOrigins = [
@@ -200,21 +217,25 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       host,
       'localhost',
       ...csv('MCP_HTTP_ALLOWED_ORIGINS').map(normalizeHostname),
-      ...(publicUrl ? [new URL(publicUrl).hostname] : []),
+      ...(publicUrlHost ? [publicUrlHost] : []),
     ]),
   ];
+  const snowflakeSet = (name: string): Set<string> => {
+    const valid = new Set<string>();
+    for (const id of csv(name)) {
+      if (/^\d{1,20}$/.test(id)) valid.add(id);
+      else problems.push(`${name} contains an invalid Discord snowflake: ${id}`);
+    }
+    return valid;
+  };
 
   const config: Config = {
     nodeEnv: str('NODE_ENV', 'development') ?? 'development',
     botToken,
     ...(str('DISCORD_APPLICATION_ID') ? { applicationId: str('DISCORD_APPLICATION_ID') } : {}),
     enforceGuildAllowlist: bool('DISCORD_ENFORCE_GUILD_ALLOWLIST', true),
-    allowedGuildIds: new Set(
-      csv('DISCORD_ALLOWED_GUILD_IDS').filter((id) => /^\d{1,20}$/.test(id)),
-    ),
-    allowedChannelIds: new Set(
-      csv('DISCORD_ALLOWED_CHANNEL_IDS').filter((id) => /^\d{1,20}$/.test(id)),
-    ),
+    allowedGuildIds: snowflakeSet('DISCORD_ALLOWED_GUILD_IDS'),
+    allowedChannelIds: snowflakeSet('DISCORD_ALLOWED_CHANNEL_IDS'),
     defaultProfile: choice('DISCORD_DEFAULT_PROFILE', PROFILES, 'read_only'),
     enableModeration: bool('DISCORD_ENABLE_MODERATION', false),
     enableDirectMessages: bool('DISCORD_ENABLE_DIRECT_MESSAGES', false),
@@ -242,7 +263,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
               issuer: oidcIssuer,
               jwksUri: str('MCP_OIDC_JWKS_URI'),
               audience: str('MCP_OIDC_AUDIENCE'),
-              insecureIssuer: isLoopbackUrl(oidcIssuer),
+              insecureIssuer: oidcUrl?.protocol === 'http:' && isLoopbackUrl(oidcIssuer),
             },
           }
         : {}),

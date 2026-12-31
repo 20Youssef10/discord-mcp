@@ -83,6 +83,8 @@ describe('GatewayClient close-code handling', () => {
 
   it('documents the fatal range in the shared close-code table', () => {
     expect(GATEWAY_CLOSE_CODES[4000]).toBe('Unknown error');
+    expect(GATEWAY_CLOSE_CODES[4006]).toBe('Invalid seq');
+    expect(GATEWAY_CLOSE_CODES[4014]).toBe('Disallowed intent(s)');
     for (const code of [4010, 4011, 4012, 4013, 4014])
       expect(GATEWAY_CLOSE_CODES[code]).toBeDefined();
   });
@@ -153,8 +155,79 @@ describe('GatewayClient close-code handling', () => {
     expect(ops(socket, 1)).toHaveLength(1);
     expect(JSON.parse(ops(socket, 1)[0]!)).toEqual({ op: 1, d: 7 });
 
+    socket.emit('message', { data: JSON.stringify({ op: 11 }) });
     await vi.advanceTimersByTimeAsync(1000);
     expect(ops(socket, 1)).toHaveLength(2);
+    await settle(client, run);
+  });
+
+  it('reconnects to resume_gateway_url and handles RESUMED', async () => {
+    const { client, sockets } = makeClient();
+    const run = client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = sockets[0]!;
+    first.emit('message', {
+      data: JSON.stringify({ op: 10, d: { heartbeat_interval: 1000 } }),
+    });
+    first.emit('message', {
+      data: JSON.stringify({
+        op: 0,
+        s: 1,
+        t: 'READY',
+        d: {
+          session_id: 'sess-1',
+          resume_gateway_url: 'wss://resume.test',
+          user: { id: '99' },
+        },
+      }),
+    });
+    first.emit('close', { code: 4000, reason: 'drop' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1]?.url).toContain('wss://resume.test?v=10&encoding=json');
+    sockets[1]?.emit('message', {
+      data: JSON.stringify({ op: 10, d: { heartbeat_interval: 1000 } }),
+    });
+    const resume = JSON.parse(ops(sockets[1]!, 6)[0]!) as {
+      op: number;
+      d: { session_id: string; seq: number };
+    };
+    expect(resume.d).toMatchObject({ session_id: 'sess-1', seq: 1 });
+
+    sockets[1]?.emit('message', {
+      data: JSON.stringify({ op: 0, s: 2, t: 'RESUMED', d: {} }),
+    });
+    await settle(client, run);
+  });
+
+  it('reconnects when a heartbeat is not acknowledged', async () => {
+    const { client, sockets } = makeClient();
+    const run = client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = sockets[0]!;
+    socket.emit('message', {
+      data: JSON.stringify({ op: 10, d: { heartbeat_interval: 1000 }, s: 1 }),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ops(socket, 1)).toHaveLength(1);
+    // No op 11 ACK arrives: the next tick closes the socket and reconnects.
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets.length).toBeGreaterThanOrEqual(2);
+    await settle(client, run);
+  });
+
+  it('answers an op 1 heartbeat request immediately', async () => {
+    const { client, sockets } = makeClient();
+    const run = client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = sockets[0]!;
+    socket.emit('message', {
+      data: JSON.stringify({ op: 10, d: { heartbeat_interval: 1000 }, s: 4 }),
+    });
+    socket.emit('message', { data: JSON.stringify({ op: 1 }) });
+    expect(ops(socket, 1)).toHaveLength(1);
+    expect(JSON.parse(ops(socket, 1)[0]!)).toEqual({ op: 1, d: 4 });
     await settle(client, run);
   });
 });

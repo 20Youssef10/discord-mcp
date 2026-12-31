@@ -86,6 +86,7 @@ export async function createContainer(
     guildConfig: storage.guildConfig,
     principalPolicy: storage.principalPolicy,
     logger,
+    clock,
   });
   const audit = new AuditService({
     store: storage.audit,
@@ -93,6 +94,7 @@ export async function createContainer(
     ids,
     logger,
     retentionDays: config.auditRetentionDays,
+    metrics,
   });
   const analytics = new AnalyticsService({ store: storage.analytics, clock, logger });
   const automation = new AutomationService({

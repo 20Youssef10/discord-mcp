@@ -197,9 +197,11 @@ export function changeView(change: DiscordAuditLogChange) {
   };
   const oldValue = text(change.old_value);
   const newValue = text(change.new_value);
+  const truncated = Boolean(oldValue?.truncated || newValue?.truncated);
   return {
     key: change.key,
-    ...(oldValue ? { old_value: oldValue.text, truncated: oldValue.truncated } : {}),
-    ...(newValue ? { new_value: newValue.text, truncated: newValue.truncated } : {}),
+    ...(oldValue ? { old_value: oldValue.text } : {}),
+    ...(newValue ? { new_value: newValue.text } : {}),
+    ...(oldValue || newValue ? { truncated } : {}),
   };
 }

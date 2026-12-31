@@ -9,7 +9,6 @@ import {
   JobView,
   MAX_EMBED_TOTAL_CHARS,
   MessageContentInput,
-  Snowflake,
   embedTotalCharacters,
   defineTool,
 } from './common.ts';
@@ -100,7 +99,7 @@ export const cancelAnnouncementJob = defineTool({
   featureFlag: null,
   input: z.object({
     guild_id: GuildId,
-    job_id: Snowflake.describe('Job ID returned by discord_schedule_announcement'),
+    job_id: z.string().min(1).max(128).describe('Job ID returned by discord_schedule_announcement'),
   }),
   output: z.object({ job: JobView }),
 });

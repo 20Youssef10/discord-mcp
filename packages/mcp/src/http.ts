@@ -1,6 +1,8 @@
 /** Streamable HTTP transport on `node:http`, with host/origin validation and bearer auth in front. */
 import * as http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { toWebRequest } from '@modelcontextprotocol/node';
 import {
   createMcpHandler,
@@ -136,6 +138,13 @@ export function createHttpApp(deps: HttpAppDeps): HttpApp {
       return Response.json({ ok: true, service: deps.serviceName, time: new Date().toISOString() });
     }
     if (url.pathname === '/metrics') {
+      if (deps.authMode !== 'none') {
+        const auth = await authenticate(request);
+        if (auth instanceof Response) return auth;
+        if (!auth.principal) {
+          return unauthenticatedResponse('Authenticated principal is unknown to this process.');
+        }
+      }
       return new Response(deps.metrics.render(), {
         headers: { 'content-type': 'text/plain; version=0.0.4' },
       });
@@ -210,21 +219,57 @@ export function createNodeServer(
         await sendWebResponse(res, response);
       } catch (error) {
         deps.logger.warn('http request failed', { error });
-        if (!res.headersSent) res.writeHead(400, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: { code: -32600, message: 'Invalid request' } }));
+        if (res.headersSent) {
+          res.destroy();
+          return;
+        }
+        const mapped = requestError(error);
+        res.writeHead(mapped.status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: mapped.code, message: mapped.message } }));
       }
     })();
   });
 }
 
+function requestError(error: unknown): { status: number; code: number; message: string } {
+  if (error && typeof error === 'object') {
+    const candidate = error as { status?: unknown; name?: unknown };
+    if (candidate.status === 413 || candidate.name === 'RequestBodyTooLargeError') {
+      return { status: 413, code: -32600, message: 'Request body is too large' };
+    }
+    if (candidate.name === 'TimeoutError' || candidate.name === 'AbortError') {
+      return { status: 408, code: -32600, message: 'Request timed out' };
+    }
+  }
+  return { status: 500, code: -32603, message: 'Internal error' };
+}
+
 export async function sendWebResponse(res: ServerResponse, response: Response): Promise<void> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string | string[]> = {};
+  const cookies =
+    (response.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.() ?? [];
   response.headers.forEach((value, key) => {
     const lower = key.toLowerCase();
-    if (lower === 'content-encoding' || lower === 'transfer-encoding' || lower === 'content-length')
+    if (
+      lower === 'content-encoding' ||
+      lower === 'transfer-encoding' ||
+      lower === 'content-length' ||
+      lower === 'set-cookie'
+    ) {
       return;
+    }
     headers[key] = value;
   });
+  if (cookies.length > 0) headers['set-cookie'] = cookies;
   res.writeHead(response.status, headers);
-  res.end(Buffer.from(await response.arrayBuffer()));
+  if (!response.body) {
+    res.end();
+    return;
+  }
+  const stream = Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]);
+  try {
+    await pipeline(stream, res);
+  } catch {
+    res.destroy();
+  }
 }

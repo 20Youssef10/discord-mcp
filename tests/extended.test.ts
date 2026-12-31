@@ -190,7 +190,20 @@ describe('guild completion tools', () => {
 
   it('deletes a role only after confirmation', async () => {
     let deleted = 0;
-    const h = harness({ profile: 'admin', rest: { deleteRole: async () => void deleted++ } });
+    const h = harness({
+      profile: 'admin',
+      rest: {
+        deleteRole: async () => void deleted++,
+        getGuildMember: async (_guildId: string, userId: string) =>
+          ({ user: { id: userId, username: 'bot' }, roles: ['100'] }) as never,
+        listGuildRoles: async () =>
+          [
+            { id: GUILD, name: '@everyone', position: 0 },
+            { id: '100', name: 'bot', position: 10 },
+            { id: '60', name: 'target', position: 5 },
+          ] as never,
+      },
+    });
     const first = await execute(h, tool('delete_role'), { guild_id: GUILD, role_id: '60' });
     expect(first.ok).toBe(false);
     const done = await execute(h, tool('delete_role'), {

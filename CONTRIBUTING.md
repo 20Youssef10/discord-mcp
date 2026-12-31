@@ -1,12 +1,12 @@
 # Contributing
 
-Thanks for helping improve `discord-mcp`. This project is a platform-neutral Discord MCP server (50 tools, 4 prompts, 6 resource templates, stdio and Streamable HTTP transport, MCP spec 2026-07-28). It is licensed under the MIT license — see [LICENSE](LICENSE).
+Thanks for helping improve `discord-mcp`. This project is a platform-neutral Discord MCP server (50 tools, 4 prompts, 1 static resource and 5 resource templates, stdio and Streamable HTTP transport, MCP spec 2026-07-28). It is licensed under the MIT license — see [LICENSE](LICENSE).
 
 By participating you agree to the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Prerequisites
 
-- **Node.js 22.13 or newer** (`engines.node` in [package.json](package.json); CI runs Node 22 and 24 on Linux, plus Node 24 on Windows and macOS).
+- **Node.js 22.18 or newer** (`engines.node` in [package.json](package.json); CI runs Node 22 and 24 on Linux, plus Node 24 on Windows and macOS).
 - **npm** (the repo uses an npm workspace lockfile — `package-lock.json`).
 - A text editor with TypeScript support. No vendor-specific runtime, database server, or Discord credentials are needed for development: the test suite never contacts the live Discord API.
 
@@ -64,7 +64,7 @@ Imports use the `@discord-mcp/<package>` path aliases (and `@discord-mcp/<packag
 Every change must pass the same gate CI runs:
 
 ```bash
-npm run check    # typecheck, lint, format check, 139 tests across 29 files
+npm run check    # typecheck, lint, format check, 205 tests across 33 files
 npm run build    # esbuild must bundle all three apps
 ```
 
@@ -82,7 +82,7 @@ A PR is not ready for review until both commands succeed on a clean checkout. CI
 
 - **Strict TypeScript**: `strict`, `noUncheckedIndexedAccess`, `noImplicitOverride`, `noFallthroughCasesInSwitch`, `verbatimModuleSyntax` and `erasableSyntaxOnly` are all on in [tsconfig.json](tsconfig.json). Use `import type` for type-only imports and write code that erases cleanly to JavaScript (no parameter properties or enums that require emit-time transforms).
 - **No raw Discord proxy tool.** There is deliberately no generic "call the Discord API" tool. Add narrow, typed tools with a catalog spec instead.
-- **Fail-closed policy chain.** Every tool call passes: authenticated caller → MCP scope → guild allowlist → profile ceiling → feature flag → channel allowlist → per-caller overrides → confirmation for destructive tools → the bot's own Discord permissions → the Discord API. An empty guild allowlist denies all guilds. New code must not introduce a path that skips a stage or defaults to permissive.
+- **Fail-closed policy chain.** Every tool call passes: authenticated caller → MCP scope → guild allowlist → profile ceiling → feature flag → channel allowlist → per-caller overrides → confirmation for destructive tools → the bot's own Discord permissions → the Discord API. The deployment profile is a hard ceiling; a stored guild row can only lower it. An empty guild allowlist denies all guilds. New code must not introduce a path that skips a stage or defaults to permissive.
 - **Destructive tools require confirmation.** Destructive and sensitive tools must issue a single-use token bound to the caller, the tool name and the exact arguments (SHA-256 fingerprint; see `packages/policy/src/confirmation.ts`) and re-check it at execution time. Never accept a caller-supplied "skip confirmation" flag.
 - **Audit without content or secrets.** Audit records must not contain the bot token, bearer tokens, or message content; record `principalId`, `toolName`, `guildId`, decision and error codes instead.
 - Keep the layering: contracts define the shape, adapters talk to the outside world, domain services hold rules, `core` composes them, `mcp`/`runtime` expose them. Do not import transport concerns into domain packages.

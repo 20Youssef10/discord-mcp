@@ -79,17 +79,31 @@ export async function oidcTokenVerifier(
   fetchImpl: typeof fetch = fetch,
 ): Promise<TokenVerifier> {
   const issuer = options.issuer.replace(/\/+$/, '');
-  if (issuer.startsWith('http:') && !options.insecureIssuer) {
+  let issuerUrl: URL;
+  try {
+    issuerUrl = new URL(issuer);
+  } catch {
+    throw new Error(`OIDC issuer is not a valid URL: ${issuer}`);
+  }
+  if (issuerUrl.protocol !== 'https:' && !options.insecureIssuer) {
     throw new Error(
-      'Refusing an http:// OIDC issuer; set insecureIssuer only for loopback development.',
+      'Refusing a non-https OIDC issuer; set insecureIssuer only for loopback development.',
     );
   }
   let jwksUri: string | undefined = options.jwksUri;
   let fromDiscovery = false;
   if (jwksUri === undefined) {
-    const response = await fetchImpl(`${issuer}/.well-known/openid-configuration`);
+    const response = await fetchImpl(`${issuer}/.well-known/openid-configuration`, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(5_000),
+    });
     if (response.ok) {
-      const metadata = (await response.json()) as { jwks_uri?: unknown };
+      let metadata: { jwks_uri?: unknown };
+      try {
+        metadata = (await response.json()) as { jwks_uri?: unknown };
+      } catch {
+        throw new Error('OIDC discovery returned invalid JSON.');
+      }
       if (metadata.jwks_uri !== undefined) {
         if (typeof metadata.jwks_uri !== 'string') {
           throw new Error('OIDC discovery returned a non-string jwks_uri.');
@@ -115,12 +129,6 @@ export async function oidcTokenVerifier(
     );
   }
   if (fromDiscovery && !options.insecureIssuer) {
-    let issuerUrl: URL;
-    try {
-      issuerUrl = new URL(issuer);
-    } catch {
-      throw new Error(`OIDC issuer is not a valid URL: ${issuer}`);
-    }
     if (parsedJwksUrl.origin !== issuerUrl.origin) {
       throw new Error(
         `OIDC discovery jwks_uri origin (${parsedJwksUrl.origin}) does not match issuer origin (${issuerUrl.origin}).`,
