@@ -171,6 +171,155 @@ export class AutomationService {
     return updated;
   }
 
+  /** Shared ownership gate for edit/retry: only the creator or a wildcard caller may touch a job. */
+  private assertEditableBy(
+    job: AutomationJob,
+    principalId: string,
+    isWildcardCaller: boolean,
+  ): void {
+    if (job.createdBy !== principalId && !isWildcardCaller) {
+      throw new DiscordMcpError(
+        'FORBIDDEN',
+        'Only the caller who scheduled this job can modify it.',
+      );
+    }
+  }
+
+  /** Validates a run time exactly like scheduling does (future, within the operator's horizon). */
+  private validateRunAt(runAt: string): string {
+    const now = this.clock.now().getTime();
+    const parsed = Date.parse(runAt);
+    if (!Number.isFinite(parsed) || parsed <= now) {
+      throw new DiscordMcpError('VALIDATION_FAILED', 'run_at must be a time in the future.');
+    }
+    const maxAheadMs = this.maxScheduleAheadHours * 3_600_000;
+    if (parsed - now > maxAheadMs) {
+      throw new DiscordMcpError(
+        'VALIDATION_FAILED',
+        `run_at is more than ${this.maxScheduleAheadHours} hours ahead, which this server does not allow.`,
+      );
+    }
+    return new Date(parsed).toISOString();
+  }
+
+  /**
+   * Updates a pending job in place. Ownership and status are checked, then the update is applied
+   * atomically (ifStatus: 'pending'); a concurrent runner claim or cancellation surfaces as a
+   * conflict instead of a lost update.
+   */
+  async editJob(
+    jobId: string,
+    caller: { readonly principalId: string; readonly isWildcardCaller: boolean },
+    patch: {
+      readonly channelId?: string;
+      readonly runAt?: string;
+      readonly payload?: AnnouncementPayload;
+    },
+  ): Promise<{ job: AutomationJob; changed: string[] }> {
+    const job = await this.get(jobId);
+    if (job.status !== 'pending') {
+      throw new DiscordMcpError(
+        'JOB_NOT_EDITABLE',
+        `This job is already ${job.status} and can no longer be edited.`,
+        { details: { status: job.status } },
+      );
+    }
+    this.assertEditableBy(job, caller.principalId, caller.isWildcardCaller);
+
+    const changed: string[] = [];
+    const updated: AutomationJob = { ...job };
+    if (patch.channelId !== undefined && patch.channelId !== job.channelId) {
+      updated.channelId = patch.channelId;
+      changed.push('channel_id');
+    }
+    if (patch.runAt !== undefined) {
+      const runAt = this.validateRunAt(patch.runAt);
+      if (runAt !== job.runAt) {
+        updated.runAt = runAt;
+        changed.push('run_at');
+      }
+    }
+    if (patch.payload !== undefined) {
+      const payload = patch.payload;
+      if (payload.content !== job.payload.content) changed.push('content');
+      if (stableStringify(payload.embeds) !== stableStringify(job.payload.embeds))
+        changed.push('embeds');
+      if (stableStringify(payload.allowedMentions) !== stableStringify(job.payload.allowedMentions))
+        changed.push('allowed_mentions');
+      if (!payload.content && payload.embeds.length === 0) {
+        throw new DiscordMcpError(
+          'VALIDATION_FAILED',
+          'The announcement must keep content, embeds or both.',
+        );
+      }
+      updated.payload = payload;
+    }
+    if (changed.length === 0) return { job, changed: [] };
+
+    updated.updatedAt = this.clock.nowIso();
+    const applied = await this.store.update(updated, { ifStatus: 'pending' });
+    if (!applied) {
+      const current = await this.get(jobId);
+      throw new DiscordMcpError(
+        'JOB_NOT_EDITABLE',
+        `This job is already ${current.status} and can no longer be edited.`,
+        { details: { status: current.status } },
+      );
+    }
+    this.logger.info('announcement job edited', {
+      job_id: jobId,
+      guild_id: updated.guildId,
+      changed,
+    });
+    return { job: updated, changed: changed.sort() };
+  }
+
+  /**
+   * Requeues a dead-letter (failed) job: attempt counter reset, run time now or caller-chosen.
+   * `lastErrorCode` stays visible so the operator can still see why it died.
+   */
+  async retryJob(
+    jobId: string,
+    caller: { readonly principalId: string; readonly isWildcardCaller: boolean },
+    runAt?: string,
+  ): Promise<AutomationJob> {
+    const job = await this.get(jobId);
+    if (job.status !== 'failed') {
+      throw new DiscordMcpError(
+        'JOB_NOT_RETRYABLE',
+        `Only failed jobs can be retried; this job is ${job.status}.`,
+        { details: { status: job.status } },
+      );
+    }
+    this.assertEditableBy(job, caller.principalId, caller.isWildcardCaller);
+    const nextRunAt =
+      runAt !== undefined
+        ? this.validateRunAt(runAt)
+        : new Date(this.clock.now().getTime() + 60_000).toISOString();
+    const updated: AutomationJob = {
+      ...job,
+      status: 'pending',
+      runAt: nextRunAt,
+      attemptCount: 0,
+      updatedAt: this.clock.nowIso(),
+    };
+    const applied = await this.store.update(updated, { ifStatus: 'failed' });
+    if (!applied) {
+      const current = await this.get(jobId);
+      throw new DiscordMcpError(
+        'JOB_NOT_RETRYABLE',
+        `Only failed jobs can be retried; this job is ${current.status}.`,
+        { details: { status: current.status } },
+      );
+    }
+    this.logger.info('announcement job requeued', {
+      job_id: jobId,
+      guild_id: updated.guildId,
+      run_at: updated.runAt,
+    });
+    return updated;
+  }
+
   claimDue(limit: number): Promise<AutomationJob[]> {
     return this.store.claimDue(this.clock.nowIso(), limit);
   }

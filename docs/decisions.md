@@ -28,7 +28,7 @@ Messages containing `@everyone`, `@here` or more than a handful of role mentions
 
 ## 7. No raw proxy tool
 
-The blueprint's "http_request" style escape hatch was dropped. A generic proxy would make the whole authorization chain meaningless because it could reach any Discord route. Each of the 50 tools exposes only the fields it needs.
+The blueprint's "http_request" style escape hatch was dropped. A generic proxy would make the whole authorization chain meaningless because it could reach any Discord route. Every tool exposes only the fields it needs.
 
 ## 8. Audit without content
 
@@ -132,3 +132,37 @@ scheduling-time scopes are not a credential source: when a deployment supplies a
 an unresolvable creator fails closed with `UNAUTHENTICATED`. This narrows the window between
 approval and delivery; the price is that a job can fail for a policy change made after it was
 scheduled.
+
+## 22. Dry runs run the gates, then compute a diff instead of acting
+
+Six high-impact write tools (`edit_channel`, `edit_role`, `assign_role`, `remove_role`,
+`bulk_delete_messages`, `prune_members`) accept `dry_run: true`. The executor still runs every gate
+— scopes, policy, feature flags, bot identity and the full Discord-permission preflight — so a dry
+run proves the bot *could* act; then the handler returns a before/after diff and skips the mutating
+REST call. The confirmation gate is skipped entirely: a preview mutates nothing and must not consume
+or issue tokens. The audit row records `dry_run: true` so previews are distinguishable from real
+actions. The price is that a dry run is a point-in-time statement, not a reservation.
+
+## 23. Confirmation challenges decode arguments, never fetch state
+
+Challenges are enriched by a pure function (`core/challenge.ts`): requested permission changes are
+rendered as permission names, `bulk_delete_messages` warns about snowflake-derived messages older
+than 14 days, and prune/ban/timeout/kick/delete challenges state their scope and irreversibility.
+Nothing here calls Discord: issuing a challenge stays deterministic, free of extra rate-limit cost,
+and independent of Discord availability. The full before/after view (which does read state) is what
+`dry_run` is for. The price is that a challenge shows requested changes only; the current values a
+human might also want are one dry run away.
+
+## 24. Roadmap open questions, settled for v0.2.0
+
+- **Storage backend:** stay SQLite-first (`node:sqlite`, zero services). A Postgres/LibSQL adapter
+  stays Phase 4 work behind the existing `StoragePort` seam; no v0.2.0 feature needs a server DB.
+- **Async approval UX:** when `CONFIRMATION_MODE=queue` is built (Phase 4), it ships with an HTTP
+  admin API + CLI first. No Discord interactive-button handler in the Gateway worker initially —
+  buttons need interaction plumbing and signature verification with a much larger attack surface.
+- **Recurring job drift:** coalesce. If the process is down across multiple ticks of a future
+  recurring announcement, the most recent missed occurrence fires once on recovery; a missed
+  announcement is worse than a late one, and firing per missed tick would spam.
+- **Search scope:** `discord_search_channel_history` (post-v0.2.0) will stay strictly
+  REST-paginated with a hard per-call ceiling of 500 messages, so no call can be tuned into an
+  unbounded scan and no message content is persisted.

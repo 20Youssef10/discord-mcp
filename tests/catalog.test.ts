@@ -15,12 +15,12 @@ import { TOOL_CATALOG, getToolSpec } from '@discord-mcp/contracts';
 import { PROMPT_DEFINITIONS } from '@discord-mcp/core';
 
 describe('tool catalog', () => {
-  it('contains exactly the 50 tools, sorted by name', () => {
-    expect(CATALOG_TOOL_NAMES).toHaveLength(50);
+  it('contains exactly the 60 tools, sorted by name', () => {
+    expect(CATALOG_TOOL_NAMES).toHaveLength(60);
     expect([...CATALOG_TOOL_NAMES]).toEqual([...TOOL_NAMES].sort());
     expect(CATALOG_TOOL_NAMES).toEqual([...CATALOG_TOOL_NAMES].sort((a, b) => a.localeCompare(b)));
     expect(catalogIntegrity()).toEqual([]);
-    expect(Object.keys(TOOL_CATALOG).length).toBe(50);
+    expect(Object.keys(TOOL_CATALOG).length).toBe(60);
   });
 
   it('every tool references known scopes, a profile and a confirmation input when required', () => {

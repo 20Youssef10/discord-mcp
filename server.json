@@ -1,0 +1,46 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.20youssef10/discord-mcp",
+  "title": "Discord MCP",
+  "description": "Platform-neutral Model Context Protocol server for Discord communities: 60 typed tools, 4 prompts and 7 resources for guilds, channels, messages, members, roles, moderation, scheduled events, analytics and scheduled announcements, with fail-closed policy gates, confirmation challenges and dry-run previews.",
+  "version": "0.2.0",
+  "repository": {
+    "url": "https://github.com/20Youssef10/discord-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/20Youssef10/discord-mcp#readme",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@shinzero/discord-mcp",
+      "version": "0.2.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "DISCORD_BOT_TOKEN",
+          "description": "Discord bot token used for every Discord API call",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "DISCORD_ALLOWED_GUILD_IDS",
+          "description": "Comma-separated guild allowlist; the server refuses to start when a guild is missing",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "DISCORD_PROFILE",
+          "description": "Profile ceiling for every caller: read_only, community_ops or admin",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}

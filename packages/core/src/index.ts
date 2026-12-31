@@ -3,7 +3,7 @@ import { readHandlers } from './handlers-read.ts';
 import { extraHandlers } from './handlers-extra.ts';
 import { writeHandlers } from './handlers-write.ts';
 
-/** All 50 tool handlers, in catalog order. */
+/** All 60 tool handlers, in catalog order. */
 export const ALL_HANDLERS: readonly HandlerEntry[] = [
   ...readHandlers,
   ...writeHandlers,
@@ -13,6 +13,7 @@ export const ALL_HANDLERS: readonly HandlerEntry[] = [
 export * from './executor.ts';
 export * from './permission-preflight.ts';
 export * from './role-guards.ts';
+export * from './challenge.ts';
 export * from './handlers-read.ts';
 export * from './handlers-extra.ts';
 export * from './handlers-write.ts';

@@ -1,12 +1,35 @@
 {
-  "name": "discord-mcp",
-  "version": "0.1.0",
-  "private": true,
+  "name": "@shinzero/discord-mcp",
+  "version": "0.2.0",
+  "private": false,
   "description": "Platform-neutral Discord MCP server: transport-independent core, stdio + Streamable HTTP transports, policy engine, audit, analytics and automation.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "url": "git+https://github.com/20Youssef10/discord-mcp.git"
+  },
   "engines": {
     "node": ">=22.18.0"
+  },
+  "bin": {
+    "discord-mcp": "./bin/discord-mcp.js"
+  },
+  "files": [
+    "bin",
+    "apps/mcp-stdio/dist",
+    "apps/mcp-http/dist",
+    "apps/discord-gateway/dist",
+    "docs",
+    "server.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "jose": "^6.2.18",
+    "zod": "^4.6.7"
   },
   "workspaces": [
     "apps/*",
@@ -27,6 +50,7 @@
     "start:stdio": "node apps/mcp-stdio/dist/index.js",
     "start:gateway": "node apps/discord-gateway/dist/index.js",
     "storage:migrate": "node scripts/migrate.mjs",
+    "policy:cli": "node scripts/policy-cli.mjs",
     "dev:stdio": "node --watch-path=packages --watch-path=apps scripts/dev-stdio.mjs"
   },
   "devDependencies": {

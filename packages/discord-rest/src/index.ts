@@ -15,14 +15,17 @@ import type {
   CreateRoleBody,
   CreateScheduledEventBody,
   DiscordAuditLog,
+  DiscordBan,
   DiscordChannel,
   DiscordGuild,
   DiscordMember,
   DiscordMessage,
   DiscordPartialGuild,
+  DiscordPinnedMessage,
   DiscordRestPort,
   DiscordRole,
   DiscordScheduledEvent,
+  DiscordThreadMember,
   DiscordUser,
   EditChannelBody,
   EditRoleBody,
@@ -31,12 +34,13 @@ import type {
   ErrorCode,
   GatewayBotInfo,
   Logger,
+  RateLimitHealth,
   SendMessageParams,
 } from '@discord-mcp/contracts';
 import { parsePermissionBits } from '@discord-mcp/contracts';
 
 export const DISCORD_API_BASE_URL = 'https://discord.com/api/v10';
-export const CLIENT_VERSION = '0.1.0';
+export const CLIENT_VERSION = '0.2.0';
 /** Discord requires `DiscordBot (url, version)`; the URL identifies the project. */
 export const USER_AGENT = `DiscordBot (https://github.com/20Youssef10/discord-mcp, ${CLIENT_VERSION})`;
 
@@ -225,6 +229,27 @@ export class RateLimiter {
     }
     if (Number.isFinite(limit)) state.limit = limit;
     this.buckets.set(key, state);
+  }
+
+  /** Read-only health snapshot for `discord://server/status`; never contains secrets. */
+  snapshot(): RateLimitHealth {
+    const now = this.now();
+    let exhausted = 0;
+    let nextResetAt: number | null = this.globalResetAt > now ? this.globalResetAt : null;
+    for (const state of this.buckets.values()) {
+      if (state.remaining <= 0 && state.resetAt > now) {
+        exhausted += 1;
+        if (nextResetAt === null || state.resetAt < nextResetAt) nextResetAt = state.resetAt;
+      }
+    }
+    return {
+      bucketCount: this.buckets.size,
+      exhaustedBuckets: exhausted,
+      globallyLimited: this.globalResetAt > now,
+      ...(nextResetAt !== null
+        ? { nextResetAt: new Date(nextResetAt).toISOString() }
+        : { nextResetAt: null }),
+    };
   }
 }
 
@@ -581,6 +606,38 @@ export class DiscordRestClient implements DiscordRestPort {
     await this.request<undefined>('PUT', `/channels/${channelId}/messages/pins/${messageId}`);
   }
 
+  async unpinMessage(channelId: string, messageId: string): Promise<void> {
+    await this.request<undefined>('DELETE', `/channels/${channelId}/messages/pins/${messageId}`);
+  }
+
+  /** Paginated pin list (Discord's paginated pins endpoint; `before` is a pinned-at timestamp). */
+  listPinnedMessages(
+    channelId: string,
+    params: { limit?: number; before?: string } = {},
+  ): Promise<{ items: DiscordPinnedMessage[]; hasMore: boolean }> {
+    return this.request<{ items: DiscordPinnedMessage[]; has_more: boolean }>(
+      'GET',
+      `/channels/${channelId}/messages/pins`,
+      { query: { limit: params.limit, before: params.before } },
+    ).then((body) => ({ items: body.items ?? [], hasMore: Boolean(body.has_more) }));
+  }
+
+  /** All active threads of a guild (public, private and forum posts). */
+  listActiveGuildThreads(guildId: string): Promise<{
+    threads: DiscordChannel[];
+    members: DiscordThreadMember[];
+  }> {
+    return this.request<{ threads: DiscordChannel[]; members: DiscordThreadMember[] }>(
+      'GET',
+      `/guilds/${guildId}/threads/active`,
+    ).then((body) => ({ threads: body.threads ?? [], members: body.members ?? [] }));
+  }
+
+  /** Local rate-limiter snapshot; makes no Discord call. */
+  getRateLimitHealth(): Promise<RateLimitHealth> {
+    return Promise.resolve(this.limiter.snapshot());
+  }
+
   // ---- members and roles -----------------------------------------------------------------
 
   getGuildMember(guildId: string, userId: string): Promise<DiscordMember> {
@@ -675,6 +732,32 @@ export class DiscordRestClient implements DiscordRestPort {
 
   async unbanMember(guildId: string, userId: string): Promise<void> {
     await this.request<undefined>('DELETE', `/guilds/${guildId}/bans/${userId}`);
+  }
+
+  listGuildBans(
+    guildId: string,
+    params: { limit?: number; before?: string; after?: string } = {},
+  ): Promise<DiscordBan[]> {
+    return this.request<DiscordBan[]>('GET', `/guilds/${guildId}/bans`, {
+      query: { limit: params.limit, before: params.before, after: params.after },
+    });
+  }
+
+  getGuildBan(guildId: string, userId: string): Promise<DiscordBan> {
+    return this.request<DiscordBan>('GET', `/guilds/${guildId}/bans/${userId}`);
+  }
+
+  /** Read counterpart of `pruneMembers`: how many members Discord would remove. */
+  countGuildPrune(
+    guildId: string,
+    params: { days: number; includeRoles?: readonly string[] },
+  ): Promise<{ pruned: number }> {
+    return this.request<{ pruned: number }>('GET', `/guilds/${guildId}/prune`, {
+      query: {
+        days: params.days,
+        ...(params.includeRoles?.length ? { include_roles: [...params.includeRoles] } : {}),
+      },
+    });
   }
 
   // ---- scheduled events ------------------------------------------------------------------

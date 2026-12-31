@@ -29,6 +29,8 @@ export type ErrorCode =
   | 'NOT_FOUND'
   | 'CONFLICT'
   | 'JOB_NOT_CANCELLABLE'
+  | 'JOB_NOT_EDITABLE'
+  | 'JOB_NOT_RETRYABLE'
   | 'STORAGE_ERROR'
   | 'INTERNAL';
 

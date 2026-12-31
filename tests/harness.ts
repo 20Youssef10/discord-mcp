@@ -122,6 +122,12 @@ export const fakeRest = (overrides: Partial<DiscordRestPort> = {}): DiscordRestP
     followChannel: async () => ({ webhook_id: '900' }) as never,
     addReaction: async () => undefined,
     removeReaction: async () => undefined,
+    getRateLimitHealth: async () => ({
+      bucketCount: 0,
+      exhaustedBuckets: 0,
+      globallyLimited: false,
+      nextResetAt: null,
+    }),
     ...overrides,
   });
 
@@ -194,7 +200,16 @@ export function harness(options: HarnessOptions = {}) {
     storage,
   });
   const principal: Principal = { id: 'local', kind: 'local', scopes: ['*'] };
-  const resources = new ResourceReader({ rest, policy, audit, analytics, automation, clock });
+  const resources = new ResourceReader({
+    rest,
+    policy,
+    audit,
+    analytics,
+    automation,
+    clock,
+    profile: options.profile ?? 'community_ops',
+    flags,
+  });
   return { storage, clock, logger, executor, principal, resources, rest, confirmations, policy };
 }
 
@@ -202,7 +217,11 @@ export interface Envelope {
   ok: boolean;
   data?: unknown;
   error?: { code: string; message: string };
-  confirmation?: { token: string };
+  confirmation?: {
+    token: string;
+    changes?: { field: string; after: string }[];
+    warnings?: string[];
+  };
 }
 
 export const tokenOf = (envelope: Envelope): string => {

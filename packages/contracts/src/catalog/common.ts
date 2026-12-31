@@ -147,6 +147,17 @@ export const ToolErrorSchema = z
   })
   .describe('Failure information. Never contains secrets or stack traces.');
 
+/** One changed field in a dry-run diff. `before` is absent for fields that are created fresh. */
+export const DiffEntry = z.object({
+  field: z.string(),
+  before: z.union([z.string(), z.number(), z.boolean(), z.null()]).optional(),
+  after: z.union([z.string(), z.number(), z.boolean(), z.null()]).optional(),
+});
+export type DiffEntry = z.infer<typeof DiffEntry>;
+
+/** Argument-only variant used inside confirmation challenges (no `before` value). */
+const DiffEntryLite = z.object({ field: z.string(), after: z.string() });
+
 export const ConfirmationChallengeSchema = z
   .object({
     token: z.string(),
@@ -155,6 +166,14 @@ export const ConfirmationChallengeSchema = z
     arguments: z
       .record(z.string(), z.unknown())
       .describe('The exact arguments the token is bound to'),
+    changes: z
+      .array(DiffEntryLite)
+      .optional()
+      .describe('Requested changes decoded from the arguments (permission names, not raw bits)'),
+    warnings: z
+      .array(z.string())
+      .optional()
+      .describe('Risks the human approver must see: irreversibility, message age, deletion scope'),
   })
   .describe('Confirmation challenge; repeat the call with confirmation_token set to this token');
 
@@ -372,17 +391,24 @@ const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'discord_get_message',
   'discord_list_guilds',
   'discord_get_guild',
+  'discord_get_guild_overview',
   'discord_list_channels',
   'discord_get_channel',
+  'discord_list_active_threads',
   'discord_get_member',
   'discord_list_members',
   'discord_list_roles',
   'discord_get_role',
   'discord_list_scheduled_events',
   'discord_get_audit_log',
+  'discord_get_ban',
+  'discord_list_bans',
   'discord_get_user',
   'discord_list_dm_channels',
   'discord_list_announcement_jobs',
+  'discord_edit_announcement_job',
+  'discord_retry_announcement_job',
+  'discord_list_pinned_messages',
   'discord_get_current_user',
 ]);
 

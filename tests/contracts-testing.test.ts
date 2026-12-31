@@ -36,6 +36,13 @@ const REST_METHODS = [
   'deleteMessage',
   'createThread',
   'pinMessage',
+  'unpinMessage',
+  'listPinnedMessages',
+  'listActiveGuildThreads',
+  'listGuildBans',
+  'getGuildBan',
+  'countGuildPrune',
+  'getRateLimitHealth',
   'getGuildMember',
   'listGuildMembers',
   'listGuildRoles',
@@ -61,7 +68,7 @@ const exhaustiveness: Record<MissingMethods, never> = {};
 describe('createFakeRest', () => {
   it('stubs exactly the methods of DiscordRestPort', () => {
     expect(exhaustiveness).toEqual({});
-    expect(REST_METHODS).toHaveLength(45);
+    expect(REST_METHODS).toHaveLength(52);
     expect(Object.keys(createFakeRest()).sort()).toEqual([...REST_METHODS].sort());
   });
 

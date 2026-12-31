@@ -1,6 +1,6 @@
 {
   "name": "@discord-mcp/runtime",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -8,15 +8,15 @@
   },
   "types": "./src/index.ts",
   "dependencies": {
-    "@discord-mcp/contracts": "^0.1.0",
-    "@discord-mcp/observability": "^0.1.0",
-    "@discord-mcp/storage": "^0.1.0",
-    "@discord-mcp/discord-rest": "^0.1.0",
-    "@discord-mcp/audit": "^0.1.0",
-    "@discord-mcp/analytics": "^0.1.0",
-    "@discord-mcp/automation": "^0.1.0",
-    "@discord-mcp/policy": "^0.1.0",
-    "@discord-mcp/core": "^0.1.0",
-    "@discord-mcp/mcp": "^0.1.0"
+    "@discord-mcp/contracts": "^0.2.0",
+    "@discord-mcp/observability": "^0.2.0",
+    "@discord-mcp/storage": "^0.2.0",
+    "@discord-mcp/discord-rest": "^0.2.0",
+    "@discord-mcp/audit": "^0.2.0",
+    "@discord-mcp/analytics": "^0.2.0",
+    "@discord-mcp/automation": "^0.2.0",
+    "@discord-mcp/policy": "^0.2.0",
+    "@discord-mcp/core": "^0.2.0",
+    "@discord-mcp/mcp": "^0.2.0"
   }
 }

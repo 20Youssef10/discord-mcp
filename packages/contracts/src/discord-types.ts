@@ -187,6 +187,20 @@ export interface DiscordBan {
   reason?: string | null;
 }
 
+/** A member object from `GET /guilds/{id}/threads/active`, reduced to the fields we use. */
+export interface DiscordThreadMember {
+  id?: string;
+  thread_id?: string;
+  user_id?: string;
+  joined_at?: string | null;
+}
+
+/** Entry of the paginated `GET /channels/{id}/messages/pins` response. */
+export interface DiscordPinnedMessage {
+  message: DiscordMessage;
+  pinned_at: string;
+}
+
 export interface DiscordThread {
   id: string;
   guild_id?: string;

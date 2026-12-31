@@ -210,12 +210,24 @@ export const pruneMembers = defineTool({
         'Only prune members who hold one of these role IDs; without this, only role-less members are pruned',
       ),
     reason: Reason,
+    dry_run: z
+      .boolean()
+      .optional()
+      .describe(
+        'Set true to only count the members Discord would remove (same as discord_prune_preview) without kicking anyone',
+      ),
     confirmation_token: ConfirmationToken,
   }),
   output: z.object({
     guild_id: GuildId,
     days: z.number().int(),
-    pruned: z.number().int().describe('How many members Discord removed'),
+    pruned: z.number().int().describe('How many members Discord removed (0 on dry runs)'),
+    dry_run: z.boolean().optional().describe('True when nobody was kicked'),
+    estimated_pruned: z
+      .number()
+      .int()
+      .optional()
+      .describe('Present on dry runs: members Discord would remove for this window'),
   }),
 });
 
@@ -240,12 +252,34 @@ export const bulkDeleteMessages = defineTool({
       .max(100)
       .describe('The messages to delete, 2-100 IDs, all posted within the last 14 days'),
     reason: Reason,
+    dry_run: z
+      .boolean()
+      .optional()
+      .describe(
+        'Set true to check message ages and return which IDs Discord would accept, without deleting anything',
+      ),
     confirmation_token: ConfirmationToken,
   }),
   output: z.object({
     channel_id: ChannelId,
     requested: z.number().int(),
-    deleted: z.number().int(),
+    deleted: z.number().int().describe('How many messages Discord deleted (0 on dry runs)'),
+    dry_run: z.boolean().optional().describe('True when nothing was deleted'),
+    would_delete: z
+      .number()
+      .int()
+      .optional()
+      .describe('Present on dry runs: messages young enough for Discord to accept'),
+    blocked_too_old: z
+      .number()
+      .int()
+      .optional()
+      .describe('Present on dry runs: messages older than 14 days that Discord rejects'),
+    blocked_message_ids: z
+      .array(MessageId)
+      .max(100)
+      .optional()
+      .describe('Present on dry runs: the too-old IDs, oldest last'),
   }),
 });
 

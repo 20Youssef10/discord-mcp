@@ -13,6 +13,7 @@ import {
   deleteChannel,
   deleteMessage,
   deleteScheduledEvent,
+  editAnnouncementJob,
   editChannel,
   editMessage,
   editRole,
@@ -22,17 +23,21 @@ import {
   kickMember,
   pinMessage,
   removeRole,
+  retryAnnouncementJob,
   scheduleAnnouncement,
   sendMessage,
   timeoutMember,
   unbanMember,
+  unpinMessage,
 } from '@discord-mcp/contracts';
+import type { DiffEntry } from '@discord-mcp/contracts';
 import { checkMentions } from '@discord-mcp/policy';
 import { toJobView } from '@discord-mcp/automation';
 import { defineHandler } from './executor.ts';
 import type { ToolContext } from './executor.ts';
 import { assertBotIdentity } from './permission-preflight.ts';
 import { memberRoleGuard, roleContext, assertBotAbove } from './role-guards.ts';
+import { roleDiffEntry } from './challenge.ts';
 import { channelDetail, channelTypeName, eventView, messageView, roleView } from './views.ts';
 
 interface MentionInput {
@@ -248,6 +253,12 @@ export const writeHandlers = [
     return { channel_id: input.channel_id, message_id: input.message_id, pinned: true };
   }),
 
+  defineHandler(unpinMessage, async (input, ctx) => {
+    await requireChannelPermission(ctx, input.channel_id, 'PIN_MESSAGES');
+    await ctx.rest.unpinMessage(input.channel_id, input.message_id);
+    return { channel_id: input.channel_id, message_id: input.message_id, pinned: false };
+  }),
+
   defineHandler(createChannel, async (input, ctx) => {
     const channel = await ctx.rest.createGuildChannel(input.guild_id, {
       name: input.name,
@@ -278,6 +289,34 @@ export const writeHandlers = [
         'locked',
       ] as const
     ).filter((key) => input[key] !== undefined);
+    if (input.dry_run === true) {
+      const current = ctx.resolvedChannel ?? (await ctx.rest.getChannel(input.channel_id));
+      const detail = channelDetail(current);
+      const changes: DiffEntry[] = [];
+      for (const field of changed) {
+        let before: unknown;
+        if (field === 'bitrate_kbps') {
+          before = current.bitrate === undefined ? undefined : Math.round(current.bitrate / 1000);
+        } else if (field === 'archived') {
+          before = current.thread_metadata?.archived;
+        } else if (field === 'locked') {
+          before = current.thread_metadata?.locked;
+        } else {
+          before = (detail as Record<string, unknown>)[field];
+        }
+        const after = (input as Record<string, unknown>)[field];
+        changes.push({
+          field,
+          ...(before !== undefined && before !== null
+            ? { before: before as string | number | boolean }
+            : { before: null }),
+          ...(after !== undefined && after !== null
+            ? { after: after as string | number | boolean }
+            : { after: null }),
+        });
+      }
+      return { channel: detail, changed: [...changed], dry_run: true, changes };
+    }
     const channel = await ctx.rest.editChannel(input.channel_id, {
       name: input.name,
       topic: input.topic,
@@ -336,6 +375,33 @@ export const writeHandlers = [
     const changed = (['name', 'permissions', 'color', 'hoist', 'mentionable'] as const).filter(
       (key) => input[key] !== undefined,
     );
+    if (input.dry_run === true) {
+      const changes: DiffEntry[] = [];
+      for (const field of changed) {
+        const before =
+          field === 'color'
+            ? role.color
+            : field === 'permissions'
+              ? (role.permissions ?? '0')
+              : (role[field] as string | boolean | number | undefined);
+        const after =
+          field === 'color'
+            ? input.color === null
+              ? 0
+              : input.color
+            : field === 'permissions'
+              ? permissionBits(input.permissions)
+              : (input[field] as string | boolean | number | undefined);
+        const entry = roleDiffEntry(field, before, after);
+        if (entry) changes.push(entry);
+      }
+      return {
+        role: roleView(role, input.guild_id),
+        changed: [...changed],
+        dry_run: true,
+        changes,
+      };
+    }
     const updated = await ctx.rest.editGuildRole(
       input.guild_id,
       input.role_id,
@@ -353,6 +419,16 @@ export const writeHandlers = [
 
   defineHandler(assignRole, async (input, ctx) => {
     await memberRoleGuard(ctx, input.guild_id, input.user_id, input.role_id);
+    if (input.dry_run === true) {
+      return {
+        guild_id: input.guild_id,
+        user_id: input.user_id,
+        role_id: input.role_id,
+        assigned: false,
+        dry_run: true,
+        would_assign: true,
+      };
+    }
     await ctx.rest.addMemberRole(input.guild_id, input.user_id, input.role_id, input.reason);
     return {
       guild_id: input.guild_id,
@@ -364,6 +440,16 @@ export const writeHandlers = [
 
   defineHandler(removeRole, async (input, ctx) => {
     await memberRoleGuard(ctx, input.guild_id, input.user_id, input.role_id);
+    if (input.dry_run === true) {
+      return {
+        guild_id: input.guild_id,
+        user_id: input.user_id,
+        role_id: input.role_id,
+        removed: false,
+        dry_run: true,
+        would_remove: true,
+      };
+    }
     await ctx.rest.removeMemberRole(input.guild_id, input.user_id, input.role_id, input.reason);
     return {
       guild_id: input.guild_id,
@@ -493,6 +579,76 @@ export const writeHandlers = [
       ctx.principal.scopes.includes('*') && ctx.principal.kind !== 'oidc',
     );
     await ctx.analytics.recordJob(input.guild_id, 'cancelled');
+    return { job: toJobView(job) };
+  }),
+
+  defineHandler(editAnnouncementJob, async (input, ctx) => {
+    const existing = await ctx.automation.get(input.job_id);
+    if (existing.guildId !== input.guild_id) {
+      throw new DiscordMcpError(
+        'NOT_FOUND',
+        'No announcement job with this ID exists in this guild.',
+      );
+    }
+    const mergedContent = input.content ?? existing.payload.content;
+    const mergedEmbeds = input.embeds ?? existing.payload.embeds;
+    const effectiveAllowedMentions =
+      input.allowed_mentions !== undefined
+        ? mentionsFor(
+            {
+              content: mergedContent,
+              embeds: mergedEmbeds,
+              allowed_mentions: input.allowed_mentions,
+            },
+            ctx,
+          )
+        : existing.payload.allowedMentions;
+    // The merged announcement (new text plus stored mention settings) must pass the mass-mention
+    // policy exactly like a fresh schedule would.
+    const verdict = checkMentions(
+      {
+        content: mergedContent,
+        embeds: mergedEmbeds,
+        allowedMentions: effectiveAllowedMentions,
+      },
+      ctx.policy.massMentionMode,
+    );
+    if (!verdict.ok) throw new DiscordMcpError('MASS_MENTION_DENIED', verdict.message);
+    const { job, changed } = await ctx.automation.editJob(
+      input.job_id,
+      {
+        principalId: ctx.principal.id,
+        isWildcardCaller: ctx.principal.scopes.includes('*') && ctx.principal.kind !== 'oidc',
+      },
+      {
+        ...(input.channel_id !== undefined ? { channelId: input.channel_id } : {}),
+        ...(input.run_at !== undefined ? { runAt: input.run_at } : {}),
+        payload: {
+          content: mergedContent,
+          embeds: mergedEmbeds,
+          allowedMentions: verdict.allowedMentions,
+        },
+      },
+    );
+    return { job: toJobView(job), changed };
+  }),
+
+  defineHandler(retryAnnouncementJob, async (input, ctx) => {
+    const existing = await ctx.automation.get(input.job_id);
+    if (existing.guildId !== input.guild_id) {
+      throw new DiscordMcpError(
+        'NOT_FOUND',
+        'No announcement job with this ID exists in this guild.',
+      );
+    }
+    const job = await ctx.automation.retryJob(
+      input.job_id,
+      {
+        principalId: ctx.principal.id,
+        isWildcardCaller: ctx.principal.scopes.includes('*') && ctx.principal.kind !== 'oidc',
+      },
+      input.run_at,
+    );
     return { job: toJobView(job) };
   }),
 ];

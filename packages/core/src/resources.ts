@@ -2,24 +2,28 @@
 import type {
   Clock,
   DiscordRestPort,
+  FeatureFlag,
   GuildConfig,
   Principal,
+  Profile,
   ToolSpec,
 } from '@discord-mcp/contracts';
 import {
   getActivitySummary,
+  getCurrentUser,
   getGuild,
   listAnnouncementJobs,
   listChannels,
   listGuilds,
   listRoles,
+  listScheduledEvents,
 } from '@discord-mcp/contracts';
 import type { PolicyEngine, PolicyOutcome } from '@discord-mcp/policy';
 import type { AuditService } from '@discord-mcp/audit';
 import type { AnalyticsService } from '@discord-mcp/analytics';
 import type { AutomationService } from '@discord-mcp/automation';
 import { toJobView } from '@discord-mcp/automation';
-import { channelSummary, guildDetail, guildSummary, roleView } from './views.ts';
+import { channelSummary, eventView, guildDetail, guildSummary, roleView } from './views.ts';
 import { addDays } from './time.ts';
 
 export interface ResourceDeps {
@@ -29,6 +33,9 @@ export interface ResourceDeps {
   readonly analytics: AnalyticsService;
   readonly automation: AutomationService;
   readonly clock: Clock;
+  /** The deployment's profile ceiling and feature flags, surfaced by `discord://server/status`. */
+  readonly profile: Profile;
+  readonly flags: Readonly<Record<FeatureFlag, boolean>>;
 }
 
 const SNOWFLAKE = /^\d{1,20}$/;
@@ -86,6 +93,44 @@ export class ResourceReader {
           to: today,
           granularity: 'day',
         });
+      };
+    } else if (key === 'guilds:{id}:events') {
+      spec = listScheduledEvents;
+      load = async () => {
+        const events = await rest.listScheduledEvents(guildId ?? '');
+        const upcoming = events
+          .filter((event) => event.status === 1 || event.status === 2)
+          .sort((a, b) => a.scheduled_start_time.localeCompare(b.scheduled_start_time));
+        return {
+          events: upcoming.slice(0, 25).map(eventView),
+          count: upcoming.length,
+        };
+      };
+    } else if (key === 'server:{id}:') {
+      // discord://server/status — deployment metadata (identity, profile ceiling, flags,
+      // rate-limit health). No Discord content, no secrets; gated like every other resource
+      // through the account-read spec.
+      spec = getCurrentUser;
+      load = async () => {
+        const identity = await rest.getBotIdentity().catch(() => null);
+        const health = await rest.getRateLimitHealth();
+        return {
+          bot: identity
+            ? {
+                id: identity.id,
+                username: identity.username,
+                display_name: identity.global_name ?? null,
+              }
+            : null,
+          profile_ceiling: this.deps.profile,
+          feature_flags: { ...this.deps.flags },
+          allowlist: {
+            guilds_enforced: policy.enforceGuildAllowlist,
+            mass_mentions: policy.massMentionMode,
+          },
+          rate_limit: health,
+          generated_at: this.deps.clock.nowIso(),
+        };
       };
     } else if (key === 'jobs:{id}:') {
       spec = listAnnouncementJobs;

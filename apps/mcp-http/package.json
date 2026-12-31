@@ -1,13 +1,13 @@
 {
   "name": "@discord-mcp-app/mcp-http",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "dependencies": {
-    "@discord-mcp/runtime": "^0.1.0",
-    "@discord-mcp/mcp": "^0.1.0",
-    "@discord-mcp/observability": "^0.1.0",
-    "@discord-mcp/contracts": "^0.1.0",
+    "@discord-mcp/runtime": "^0.2.0",
+    "@discord-mcp/mcp": "^0.2.0",
+    "@discord-mcp/observability": "^0.2.0",
+    "@discord-mcp/contracts": "^0.2.0",
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.4.0"
   }

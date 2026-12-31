@@ -8,6 +8,8 @@
 | HTTP server | `node apps/mcp-http/dist/index.js` | many callers, bearer auth, scheduler tick, daily snapshots |
 | HTTP one-shot | `node apps/mcp-http/dist/index.js --run-due-jobs` | process due announcements once and exit (cron, systemd timer) |
 | Gateway worker | `node apps/discord-gateway/dist/index.js` (`ENABLE_GATEWAY=true`) | structural events for analytics, scheduler tick, daily snapshots |
+| Docker Compose | `docker compose up -d` | HTTP server + optional Gateway worker over one shared SQLite volume (see `docker-compose.yml`) |
+| Policy CLI | `node scripts/policy-cli.mjs <db.sqlite> <command>` | inspect or update stored `guild_config` and `principal_policy` rows without SQL |
 
 Run exactly one scheduler per storage file: either `HTTP_RUN_JOBS=true` in one HTTP process, or the one-shot command on a timer, or the Gateway worker. The claim query is transactional, so an overlap cannot post an announcement twice, but there is no reason to invite the contention.
 
@@ -29,6 +31,24 @@ Retention is enforced, not just configured. Every scheduler tick and every `--ru
 2. `DISCORD_ALLOWED_CHANNEL_IDS` is optional; when set, only those channels are reachable, for reading and writing alike.
 3. `DISCORD_DEFAULT_PROFILE` is a hard ceiling; a stored `guild_config.profile` row can only lower it. Use `read_only` for a first deployment; `community_ops` once trusted callers exist; `admin` only for moderators, and then prefer static tokens or OIDC with narrow scopes over the wildcard local operator.
 
+### Editing stored policy rows
+
+Use `scripts/policy-cli.mjs` instead of hand-writing SQL (the file must be on disk, not `:memory:`):
+
+```bash
+node scripts/policy-cli.mjs /data/discord-mcp.sqlite list-guilds
+node scripts/policy-cli.mjs /data/discord-mcp.sqlite set-guild 123456789012345678 --profile admin --enable
+node scripts/policy-cli.mjs /data/discord-mcp.sqlite set-guild 123456789012345678 --allow-channels 234,567
+node scripts/policy-cli.mjs /data/discord-mcp.sqlite set-principal static:team-bot 123456789012345678 \
+  --scopes discord.guilds.read,discord.messages.read --deny-tools discord_ban_member
+node scripts/policy-cli.mjs /data/discord-mcp.sqlite list-principals static:team-bot
+node scripts/policy-cli.mjs /data/discord-mcp.sqlite delete-principal static:team-bot 123456789012345678
+```
+
+Stop the server before editing rows for a live guild, or accept that a running process only re-reads
+some rows on the next call. Invalid profiles, snowflakes, scopes and tool names are rejected before
+anything is written.
+
 ## Rotating a static token
 
 Edit the tokens file and restart the HTTP process. Tokens are compared in constant time and only their SHA-256 digest ever reaches logs or `AuthInfo`. Set `expiresAt` (ISO date) on tokens handed to short-lived integrations.
@@ -44,6 +64,8 @@ Edit the tokens file and restart the HTTP process. Tokens are compared in consta
 - **Role deletion refused**: `FORBIDDEN` covers `@everyone` and integration-managed roles; a role at or above the bot's highest role fails as `DISCORD_PERMISSION_MISSING`.
 - **Scheduled job fails with `UNAUTHENTICATED`**: the creator could no longer be resolved by the deployment's principal lookup, so the job failed closed; the scopes captured at scheduling time are frozen and are not a credential source.
 - **Nothing is listed**: check `DISCORD_DEFAULT_PROFILE` (tools are filtered by profile) and the caller's MCP scopes, which now also filter `tools/list` for visibility. With OIDC, a token without `scope` yields no tools; the executor still authorizes every call.
+- **Dry run**: `dry_run: true` on `edit_channel`, `edit_role`, `assign_role`, `remove_role`, `bulk_delete_messages` or `prune_members` runs the full gate including Discord permissions, then returns a diff and changes nothing. The audit row carries `dry_run: true`.
+- **What did the agent run?**: `discord_query_mcp_audit` (admin + `discord.audit.read`) searches the server's own content-free audit trail by principal, tool, guild and `since`; `discord://server/status` shows the profile ceiling, feature flags, bot identity and rate-limit health.
 
 ## Troubleshooting
 
@@ -70,3 +92,6 @@ Edit the tokens file and restart the HTTP process. Tokens are compared in consta
 | Scheduled announcement fails with `UNAUTHENTICATED` | Creator could not be re-resolved at execution time | Restore the principal lookup entry; frozen scheduling-time scopes cannot substitute |
 | Scheduled announcement fails with `DISCORD_PERMISSION_MISSING` | Discord permission preflight failed at execution time | Fix the bot's permissions in the target guild/channel |
 | Process exits at startup with a `jwks_uri` error | OIDC discovery returned a non-HTTPS, malformed, non-string or cross-origin JWKS URL | Fix the identity provider's discovery document or set `MCP_OIDC_JWKS_URI` to a same-origin HTTPS URL |
+| `JOB_NOT_EDITABLE` / `JOB_NOT_RETRYABLE` | Job is no longer pending / failed, or a concurrent runner claimed it | List jobs with `discord_list_announcement_jobs` and only edit pending or retry failed jobs |
+| Bulk-delete challenge warns about 14-day-old messages | Some selected snowflakes predate Discord's 14-day bulk-delete window | Remove those IDs or pass `dry_run: true` to see exactly which IDs Discord accepts |
+| Bans or prune preview return `FEATURE_DISABLED` | Moderation reads sit behind `DISCORD_ENABLE_MODERATION` | Enable the moderation flag and use the `admin` profile |

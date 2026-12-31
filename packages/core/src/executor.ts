@@ -26,6 +26,7 @@ import type { AuditService } from '@discord-mcp/audit';
 import type { AnalyticsService } from '@discord-mcp/analytics';
 import type { AutomationService } from '@discord-mcp/automation';
 import { runPermissionPreflight } from './permission-preflight.ts';
+import { challengeDetail } from './challenge.ts';
 
 export interface ToolContext {
   readonly rest: DiscordRestPort;
@@ -41,6 +42,7 @@ export interface ToolContext {
   readonly analytics: AnalyticsService;
   readonly automation: AutomationService;
   readonly policy: PolicyEngine;
+  readonly audit: AuditService;
   readonly nowIso: string;
   readonly botUserId: string | null;
   readonly isChannelAllowed: (channelId: string) => boolean;
@@ -99,6 +101,8 @@ const CHANNEL_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'discord_delete_channel',
   'discord_list_messages',
   'discord_get_message',
+  'discord_list_pinned_messages',
+  'discord_unpin_message',
   'discord_send_message',
   'discord_edit_message',
   'discord_delete_message',
@@ -293,6 +297,7 @@ export class ToolExecutor {
     let profile: Profile | null = null;
     let envelope: ToolEnvelope;
     let code: string | null = null;
+    let dryRun = false;
 
     try {
       const parsed = spec.input.safeParse(rawArgs);
@@ -347,7 +352,12 @@ export class ToolExecutor {
           );
         }
         guildId = resolvedChannel.guild_id;
-      } else if (spec.name === 'discord_schedule_announcement' && channelId && guildId) {
+      } else if (
+        (spec.name === 'discord_schedule_announcement' ||
+          spec.name === 'discord_edit_announcement_job') &&
+        channelId &&
+        guildId
+      ) {
         const pre = await this.policy.evaluate({
           principal,
           tool: spec,
@@ -400,6 +410,7 @@ export class ToolExecutor {
         analytics: this.analytics,
         automation: this.automation,
         policy: this.policy,
+        audit: this.audit,
         nowIso: this.clock.nowIso(),
         botUserId,
         isChannelAllowed: (id: string) => this.policy.isChannelAllowed(id, outcome.guildConfig),
@@ -409,13 +420,25 @@ export class ToolExecutor {
       // human-approved token is not burned by an action the bot cannot perform anyway.
       await runPermissionPreflight(spec, args, ctx);
 
-      if (spec.requiresConfirmation) {
+      // A dry run is a pure preview. Policy, scopes, profile, flags, bot identity and the full
+      // permission preflight above have all run — so a dry run proves the bot *can* act — but
+      // nothing is mutated and no confirmation token is needed. Handlers branch on `dry_run` and
+      // return a before/after diff instead of performing the action.
+      dryRun = args.dry_run === true;
+
+      if (spec.requiresConfirmation && !dryRun) {
         const token =
           typeof args.confirmation_token === 'string' ? args.confirmation_token : undefined;
         if (!token) {
           decision = 'approval_required';
           result = 'rejected';
           const challenge = await this.confirmations.issue(principal.id, spec.name, args);
+          const detail = challengeDetail(
+            spec.name,
+            args,
+            resolvedChannel,
+            this.clock.now().getTime(),
+          );
           envelope = {
             ok: false,
             error: {
@@ -431,6 +454,8 @@ export class ToolExecutor {
               expires_at: challenge.expiresAt,
               action: describeAction(spec, args),
               arguments: args,
+              ...(detail.changes?.length ? { changes: [...detail.changes] } : {}),
+              ...(detail.warnings?.length ? { warnings: [...detail.warnings] } : {}),
             },
           };
           code = 'CONFIRMATION_REQUIRED';
@@ -505,6 +530,7 @@ export class ToolExecutor {
       startedAt,
       profile,
       code,
+      dryRun,
     );
     return { envelope, isError: !envelope.ok, decision, result, guildId };
   }
@@ -522,6 +548,7 @@ export class ToolExecutor {
     startedAt: number,
     profile: Profile | null,
     code: string | null,
+    dryRun = false,
   ): Promise<void> {
     await this.audit.record({
       principalId: principal.id,
@@ -537,6 +564,7 @@ export class ToolExecutor {
         profile,
         channel_id: channelId,
         code,
+        ...(dryRun ? { dry_run: true } : {}),
         duration_ms: this.clock.now().getTime() - startedAt,
       },
     });

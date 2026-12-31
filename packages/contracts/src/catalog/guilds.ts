@@ -1,6 +1,7 @@
 import { z } from 'zod/v4';
 import {
   defineTool,
+  EventView,
   GuildDetail,
   GuildId,
   GuildSummary,
@@ -91,6 +92,42 @@ export const getGuildMetrics = defineTool({
   }),
 });
 
+export const getGuildOverview = defineTool({
+  name: 'discord_get_guild_overview',
+  title: 'Get guild overview',
+  description:
+    'Composite read that bootstraps an agent in one call: guild metadata, channel counts by type, role count, ' +
+    'the next scheduled events and the last 7 days of bot activity counters. Combines discord_get_guild, ' +
+    'discord_get_guild_metrics, discord_list_scheduled_events and discord_get_activity_summary, so a new session ' +
+    'needs one roundtrip instead of five.',
+  risk: 'read',
+  scopes: ['discord.guilds.read', 'discord.channels.read'],
+  minProfile: 'read_only',
+  requiresConfirmation: false,
+  featureFlag: null,
+  input: z.object({ guild_id: GuildId }),
+  output: z.object({
+    guild: GuildDetail,
+    channel_counts: z.record(z.string(), z.number().int()),
+    channel_count: z.number().int(),
+    role_count: z.number().int(),
+    upcoming_events: z
+      .array(EventView)
+      .max(10)
+      .describe('Scheduled and active events, soonest first (at most 10)'),
+    upcoming_event_count: z.number().int().describe('Total scheduled + active events in the guild'),
+    activity: z.object({
+      from: z.string().describe('First UTC day (YYYY-MM-DD) of the 7-day window'),
+      to: z.string().describe('Last UTC day (YYYY-MM-DD) of the 7-day window'),
+      tool_calls: z.number().int(),
+      messages_sent: z.number().int(),
+      jobs_scheduled: z.number().int(),
+      jobs_failed: z.number().int(),
+    }),
+    captured_at: IsoDateTime,
+  }),
+});
+
 export const getAuditLog = defineTool({
   name: 'discord_get_audit_log',
   title: 'Get audit log',
@@ -152,5 +189,6 @@ export const getAuditLog = defineTool({
 export type ListGuildsInput = z.infer<typeof listGuilds.input>;
 export type ListGuildsOutput = z.infer<typeof listGuilds.output>;
 export type GetGuildOutput = z.infer<typeof getGuild.output>;
+export type GetGuildOverviewOutput = z.infer<typeof getGuildOverview.output>;
 export type GetGuildMetricsOutput = z.infer<typeof getGuildMetrics.output>;
 export type GetAuditLogOutput = z.infer<typeof getAuditLog.output>;

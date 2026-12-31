@@ -9,7 +9,7 @@ Scope: a complete, working implementation of `discord-mcp-blueprint`, adjusted f
 
 Goals
 
-- Expose a curated Discord tool catalog (50 tools: the 37 guild tools plus 13 account-level and completion tools, 4 prompts, 1 static resource and 5 resource templates) over MCP through two transports: **stdio** (local) and **Streamable HTTP** (remote, self-hosted).
+- Expose a curated Discord tool catalog (60 tools: the 37 guild tools plus 13 account-level and completion tools plus 10 v0.2.0 additions, 4 prompts, 2 static resources and 6 resource templates) over MCP through two transports: **stdio** (local) and **Streamable HTTP** (remote, self-hosted).
 - Keep the business logic transport-independent: one tool registry, one policy engine, one set of ports.
 - Enforce the blueprint's authorization chain in the core, never only in the client UI.
 - Run unchanged on Linux, macOS and Windows, on Node 22.18+ / 24 LTS, under Docker, systemd, a VPS, any PaaS, a serverless function or as a child process of an IDE.
@@ -326,8 +326,8 @@ Announcement jobs follow the blueprint's lifecycle `Created → Validated → Pe
 
 The integration suite in `tests/` covers the hardening work directly: `security-identity`,
 `security-policy`, `security-handlers`, `security-resources`, `protocol`, `retention`, `tools-list`,
-`http-shutdown`, `origin-validation` and `mentions` tests. Vitest reports 205 passing tests across
-33 files; a coverage run reports about 75.5% statements.
+`http-shutdown`, `origin-validation`, `mentions` and `v02-milestone` tests. Vitest reports 241
+passing tests across 34 files; a coverage run reports about 76.7% statements.
 
 Integration tests against a real guild need an operator-owned test guild and a bot token; they are provided as an opt-in script and were **not** run here.
 
@@ -373,10 +373,11 @@ Behaviour of the installed SDK was confirmed with a probe (schema conversion, er
 
 ## Implementation status
 
-All eight phases are done, followed by the account-level tool extension and the hardening round
-below. Verified on Linux with Node v26.15.1: `npm run check` is green in all four stages
-(typecheck, lint, format check, 205/205 tests across 33 files), `npm run build` bundles all three
-apps, and statement coverage is about 75.5%. See the README's `Verification` section and
+All eight phases are done, followed by the account-level tool extension, the hardening round and the
+v0.2.0 feature milestone below. Verified on Linux with Node v26.15.1: `npm run check` is green in
+all four stages (typecheck, lint, format check, 241/241 tests across 34 files), `npm run build`
+bundles all three apps, and statement coverage is about 76.7%. See the README's `Verification`
+section and
 [Not verified here](#not-verified-here) for what could not be exercised without a real Discord
 application.
 
@@ -389,7 +390,7 @@ application.
 ## Post-delivery extension
 
 The 13 account-level and completion tools described in decisions 12-15 are implemented, tested and
-documented; the catalog now counts 50 tools and the initialize result carries agent guidance
+documented; at that point the catalog counted 50 tools and the initialize result carried agent guidance
 (`instructions`).
 
 ## Post-delivery hardening
@@ -418,5 +419,17 @@ recorded in decisions 16-21; the observable changes are:
 - **Lifecycle.** Shutdown drains in-flight HTTP responses before closing storage, and the Gateway
   treats 4014 like the other 4010-4014 codes as fatal.
 
-Verification for this round is the 205 tests across 33 files reported above, including new
+Verification for this round is the 241 tests across 34 files reported above, including new
 security, protocol, retention, tools/list and shutdown suites.
+
+## Post-delivery v0.2.0 feature milestone
+
+The roadmap's recommended first milestone (`docs/discord_mcp_feature_roadmap.md`,
+`docs/discord_mcp_v0.2.0_implementation_plan.md`) is implemented: ten new tools
+(`get_guild_overview`, `list_bans`/`get_ban`, `prune_preview`, `list_active_threads`,
+`list_pinned_messages`/`unpin_message`, `edit_announcement_job`/`retry_announcement_job`,
+`query_mcp_audit`), `dry_run` previews with enriched confirmation challenges, the
+`discord://guilds/{id}/events` and `discord://server/status` resources, npm packaging
+(`@shinzero/discord-mcp` with a `discord-mcp` bin and an MCP Registry `server.json`),
+`docker-compose.yml`, and the `scripts/policy-cli.mjs` operator CLI. The reasoning is recorded in
+decisions 22-24; the roadmap's open storage/approval/drift/search questions are settled there.

@@ -109,6 +109,17 @@ export function permissionRequirement(
       return channel(['VIEW_CHANNEL']);
     case 'discord_pin_message':
       return channel(['VIEW_CHANNEL', 'READ_MESSAGE_HISTORY', 'PIN_MESSAGES']);
+    case 'discord_unpin_message':
+      return channel(['VIEW_CHANNEL', 'READ_MESSAGE_HISTORY', 'PIN_MESSAGES']);
+    case 'discord_list_pinned_messages':
+      return channel(['VIEW_CHANNEL', 'READ_MESSAGE_HISTORY']);
+    case 'discord_list_active_threads':
+      return guild(['VIEW_CHANNEL']);
+    case 'discord_list_bans':
+    case 'discord_get_ban':
+      return guild(['BAN_MEMBERS']);
+    case 'discord_prune_preview':
+      return guild(['KICK_MEMBERS']);
     case 'discord_create_thread':
       return args.message_id !== undefined
         ? channel(['VIEW_CHANNEL', 'READ_MESSAGE_HISTORY', 'CREATE_PUBLIC_THREADS'])

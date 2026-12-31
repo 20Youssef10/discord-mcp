@@ -1,6 +1,6 @@
 # discord-mcp
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server for Discord communities: 50 tools, 4 prompts, 1 static resource and 5 resource templates for guilds, channels, messages, members, roles, scheduled events, audit logs, analytics, scheduled announcements and the bot account itself (identity, global user lookup, opt-in direct messages, leave guild, prune, bulk delete, reactions, crossposts).
+A [Model Context Protocol](https://modelcontextprotocol.io) server for Discord communities: 60 tools, 4 prompts, 2 static resources and 6 resource templates for guilds, channels, messages, members, roles, moderation, scheduled events, audit logs, analytics, scheduled announcements and the bot account itself (identity, global user lookup, opt-in direct messages, leave guild, prune, bulk delete, reactions, crossposts). High-impact writes support `dry_run` previews, confirmation challenges carry human-readable diffs, and the package is runnable with `npx -y @shinzero/discord-mcp`.
 
 It is platform neutral: standard Node.js (22.18 or newer), stdio or self-hosted Streamable HTTP, SQLite or in-memory storage, no vendor-specific runtime. It runs on Linux, macOS and Windows, bare metal, a container or any Node host.
 
@@ -27,6 +27,13 @@ Every tool call passes the same chain: authenticated caller → MCP scope → gu
 npm ci
 cp .env.example .env          # fill in DISCORD_BOT_TOKEN
 npm run check                 # typecheck, lint, format check, tests
+```
+
+Or without cloning, once the package is published to npm (stdio transport; configure with the
+environment variables below):
+
+```bash
+npx -y @shinzero/discord-mcp
 ```
 
 Invite the bot with only the permissions your profile needs (read tools: View Channels, Read Message History; `community_ops`: Send Messages, Create Public Threads, Pin Messages, Manage Channels for channel edits, Create Events / Manage Events for events; `admin`: Manage Roles, Moderate Members, Kick Members, Ban Members, View Audit Log).
@@ -80,7 +87,7 @@ docker run -p 3000:3000 --env-file .env -v discord-mcp-data:/data \
   discord-mcp
 ```
 
-`MCP_HTTP_HOST=0.0.0.0` is baked into the image; `MCP_AUTH_MODE=none` is refused on a non-loopback host. The image also ships a `HEALTHCHECK` against `GET /healthz`.
+`MCP_HTTP_HOST=0.0.0.0` is baked into the image; `MCP_AUTH_MODE=none` is refused on a non-loopback host. The image also ships a `HEALTHCHECK` against `GET /healthz`. For a ready-made two-service deployment (HTTP server plus the optional Gateway analytics worker over one shared SQLite volume), see [`docker-compose.yml`](docker-compose.yml).
 
 ## Configuration reference
 
@@ -151,10 +158,29 @@ itself posted; follow requires Manage Webhooks on the target channel; the reacti
 touch the bot's own reactions.
 
 
-Read: `list_guilds`, `get_guild`, `get_guild_metrics`, `get_audit_log`, `list_channels`, `get_channel`, `list_messages`, `get_message`, `get_member`, `list_members`, `list_roles`, `get_role`, `list_scheduled_events`, `get_activity_summary`, `get_growth_summary`, `list_announcement_jobs`.
-Community: `send_message`, `edit_message`, `delete_message`, `create_thread`, `pin_message`, `create_channel`, `edit_channel`, `delete_channel`, `create_scheduled_event`, `edit_scheduled_event`, `delete_scheduled_event`, `schedule_announcement`, `cancel_announcement_job`.
-Admin: `create_role`, `edit_role`, `assign_role`, `remove_role`, `timeout_member`, `kick_member`, `ban_member`, `unban_member`.
+Read: `list_guilds`, `get_guild`, `get_guild_metrics`, `get_guild_overview` (composite bootstrap read), `get_audit_log`, `list_channels`, `get_channel`, `list_messages`, `get_message`, `get_member`, `list_members`, `list_roles`, `get_role`, `list_scheduled_events`, `get_activity_summary`, `get_growth_summary`, `list_announcement_jobs`, `list_active_threads`, `list_pinned_messages`.
+Community: `send_message`, `edit_message`, `delete_message`, `create_thread`, `pin_message`, `unpin_message`, `create_channel`, `edit_channel`, `delete_channel`, `create_scheduled_event`, `edit_scheduled_event`, `delete_scheduled_event`, `schedule_announcement`, `cancel_announcement_job`, `edit_announcement_job`, `retry_announcement_job`.
+Admin: `create_role`, `edit_role`, `assign_role`, `remove_role`, `timeout_member`, `kick_member`, `ban_member`, `unban_member`, `list_bans`, `get_ban`, `prune_preview`, `query_mcp_audit`.
 (All names carry the `discord_` prefix.) Every tool returns `{ ok, data | error, confirmation? }` and validates its output against a schema; text read from Discord is returned with an untrusted-content note.
+
+### v0.2.0 additions: dry runs, rich challenges and self-service governance
+
+Six high-impact write tools (`edit_channel`, `edit_role`, `assign_role`, `remove_role`,
+`bulk_delete_messages`, `prune_members`) accept `dry_run: true`. A dry run executes the full
+authorization chain (scopes, policy, bot identity, Discord permission preflight) and then returns a
+computed before/after diff instead of touching Discord; no confirmation token is needed. Confirmation
+challenges for the destructive tools are enriched: requested role/permission changes are decoded into
+permission names, bulk-delete challenges warn about messages older than Discord's 14-day window
+(computed from snowflake timestamps), and prune challenges state the inactivity window and point at
+`discord_prune_preview` for an exact count.
+
+`discord_get_guild_overview` bootstraps an agent in one call (guild metadata, channel counts, role
+count, next events, 7-day activity counters); `discord_query_mcp_audit` searches the server's own
+structural audit trail (admin + `discord.audit.read`); `discord_edit_announcement_job` and
+`discord_retry_announcement_job` close the automation loop for pending and dead-letter jobs;
+`discord://guilds/{id}/events` and `discord://server/status` (identity, profile ceiling, feature
+flags, rate-limit health — no secrets) are new resources. Operators edit stored policy rows with
+`node scripts/policy-cli.mjs <db.sqlite> <command>` instead of hand-writing SQL.
 
 ## Client compatibility
 
@@ -174,13 +200,13 @@ Beyond the wire protocol, for agent and client compatibility:
 - every result is JSON with `structuredContent` (the envelope: `ok`, then `data` or `error` with a
   stable code and a readable message), and tool failures are `isError` results rather than protocol
   errors, so agents can read them and recover;
-- `tools/list` is deterministic (sorted by name): 50 tools total, 15 visible at the default
+- `tools/list` is deterministic (sorted by name): 60 tools total, 18 visible at the default
   `read_only` profile, and clients can page the list;
 - prompts expose argument metadata, and resources are standard `discord://` templates.
 
 ## Verification
 
-This delivery was checked on Linux with Node v26.15.1 (engine floor: Node 22.18). `npm run check` is green in all four stages: the TypeScript compiler reports 0 errors, eslint reports 0 problems, Prettier finds no differences, and vitest passes 205 of 205 tests across 33 files (about 75.5% statement coverage), including the security, protocol, retention, tools/list and shutdown suites. `npm run build` bundles all three apps with esbuild, and both transports answer smoke requests: stdio and HTTP both return `instructions` and list tools (15 at the default `read_only` profile), and HTTP serves `GET /healthz`, returns `401` for a wrong bearer token and completes `initialize` and `tools/list` with a static token. No request was sent to the live Discord API: the REST client is tested against a mock `fetch` and the executor against a fake REST port, so real rate limiting, permissions and intents are covered only as far as the documented behaviour goes.
+This delivery was checked on Linux with Node v26.15.1 (engine floor: Node 22.18). `npm run check` is green in all four stages: the TypeScript compiler reports 0 errors, eslint reports 0 problems, Prettier finds no differences, and vitest passes 241 of 241 tests across 34 files (about 76.7% statement coverage), including the security, protocol, retention, tools/list, shutdown and v0.2.0 milestone suites. `npm run build` bundles all three apps with esbuild, and both transports answer smoke requests: stdio and HTTP both return `instructions` and list tools (18 at the default `read_only` profile, 56 at `admin` with the moderation flag), and HTTP serves `GET /healthz`, returns `401` for a wrong bearer token and completes `initialize` and `tools/list` with a static token. The `discord-mcp` bin launcher was exercised over stdio the same way, and `scripts/policy-cli.mjs` was driven against a throwaway SQLite database (set, get, list, delete, invalid-input paths). No request was sent to the live Discord API: the REST client is tested against a mock `fetch` and the executor against a fake REST port, so real rate limiting, permissions and intents are covered only as far as the documented behaviour goes.
 
 Run `npm run check`. Individually: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`; `npm run build` and `npm run test:coverage` are separate. After building, `node apps/mcp-http/dist/index.js --run-due-jobs` applies pending migrations and processes due announcements once. `npm run storage:migrate` migrates a SQLite file without starting a server.
 

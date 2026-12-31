@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve `discord-mcp`. This project is a platform-neutral Discord MCP server (50 tools, 4 prompts, 1 static resource and 5 resource templates, stdio and Streamable HTTP transport, MCP spec 2026-07-28). It is licensed under the MIT license — see [LICENSE](LICENSE).
+Thanks for helping improve `discord-mcp`. This project is a platform-neutral Discord MCP server (60 tools, 4 prompts, 2 static resources and 6 resource templates, stdio and Streamable HTTP transport, MCP spec 2026-07-28). It is licensed under the MIT license — see [LICENSE](LICENSE).
 
 By participating you agree to the [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -64,7 +64,7 @@ Imports use the `@discord-mcp/<package>` path aliases (and `@discord-mcp/<packag
 Every change must pass the same gate CI runs:
 
 ```bash
-npm run check    # typecheck, lint, format check, 205 tests across 33 files
+npm run check    # typecheck, lint, format check, 241 tests across 34 files
 npm run build    # esbuild must bundle all three apps
 ```
 

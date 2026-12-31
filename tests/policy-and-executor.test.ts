@@ -233,7 +233,7 @@ describe('resources and prompts', () => {
 
   it('exposes the four blueprint prompts with a rendered body', async () => {
     const h = harness();
-    expect(h.executor.specs().length).toBe(50);
+    expect(h.executor.specs().length).toBe(60);
     expect(PROMPTS.map((prompt) => prompt.name)).toEqual([
       'discord_draft_announcement',
       'discord_summarize_audit_log',

@@ -134,7 +134,16 @@ export async function createContainer(
     clock,
   });
   const snapshots = new DailySnapshots({ rest, analytics, logger, clock });
-  const resources = new ResourceReader({ rest, policy, audit, analytics, automation, clock });
+  const resources = new ResourceReader({
+    rest,
+    policy,
+    audit,
+    analytics,
+    automation,
+    clock,
+    profile: config.defaultProfile,
+    flags,
+  });
   const localPrincipal: Principal = {
     id: config.localPrincipalId,
     kind: 'local',

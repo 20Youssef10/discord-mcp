@@ -3,6 +3,7 @@ import { PERMISSION_NAMES } from '../permissions.ts';
 import type { PermissionName } from '../permissions.ts';
 import {
   ConfirmationToken,
+  DiffEntry,
   GuildId,
   Reason,
   RoleView,
@@ -118,6 +119,12 @@ export const editRole = defineTool({
       hoist: z.boolean().optional(),
       mentionable: z.boolean().optional(),
       reason: Reason,
+      dry_run: z
+        .boolean()
+        .optional()
+        .describe(
+          'Set true to preview the change: returns the computed before/after diff without touching Discord',
+        ),
     })
     .refine(
       (value) =>
@@ -128,7 +135,12 @@ export const editRole = defineTool({
         value.mentionable !== undefined,
       { message: 'pass at least one field to change' },
     ),
-  output: z.object({ role: RoleView, changed: z.array(z.string()) }),
+  output: z.object({
+    role: RoleView.describe('The role as it is right now; unchanged when dry_run is true'),
+    changed: z.array(z.string()),
+    dry_run: z.boolean().optional().describe('True when nothing was modified'),
+    changes: z.array(DiffEntry).optional().describe('Per-field before/after values'),
+  }),
 });
 
 export const assignRole = defineTool({
@@ -148,6 +160,12 @@ export const assignRole = defineTool({
     user_id: UserId,
     role_id: Snowflake.describe('Discord role ID'),
     reason: Reason,
+    dry_run: z
+      .boolean()
+      .optional()
+      .describe(
+        'Set true to run every hierarchy and permission check without assigning anything; returns would_assign instead',
+      ),
     confirmation_token: ConfirmationToken,
   }),
   output: z.object({
@@ -155,6 +173,8 @@ export const assignRole = defineTool({
     user_id: UserId,
     role_id: Snowflake,
     assigned: z.boolean(),
+    dry_run: z.boolean().optional().describe('True when nothing was modified'),
+    would_assign: z.boolean().optional().describe('Present on dry runs: the checks passed'),
   }),
 });
 
@@ -175,6 +195,12 @@ export const removeRole = defineTool({
     user_id: UserId,
     role_id: Snowflake.describe('Discord role ID'),
     reason: Reason,
+    dry_run: z
+      .boolean()
+      .optional()
+      .describe(
+        'Set true to run every hierarchy and permission check without removing anything; returns would_remove instead',
+      ),
     confirmation_token: ConfirmationToken,
   }),
   output: z.object({
@@ -182,6 +208,8 @@ export const removeRole = defineTool({
     user_id: UserId,
     role_id: Snowflake,
     removed: z.boolean(),
+    dry_run: z.boolean().optional().describe('True when nothing was modified'),
+    would_remove: z.boolean().optional().describe('Present on dry runs: the checks passed'),
   }),
 });
 

@@ -26,6 +26,7 @@ import {
 import { checkMentions } from '@discord-mcp/policy';
 import { defineHandler } from './executor.ts';
 import { assertBotIdentity } from './permission-preflight.ts';
+import { tooOldForBulkDelete } from './challenge.ts';
 import { assertBotAbove, roleContext } from './role-guards.ts';
 import { messageView } from './views.ts';
 
@@ -86,6 +87,19 @@ export const extraHandlers = [
   }),
 
   defineHandler(pruneMembers, async (input, ctx) => {
+    if (input.dry_run === true) {
+      const estimate = await ctx.rest.countGuildPrune(input.guild_id, {
+        days: input.days,
+        includeRoles: input.include_roles,
+      });
+      return {
+        guild_id: input.guild_id,
+        days: input.days,
+        pruned: 0,
+        dry_run: true,
+        estimated_pruned: estimate.pruned,
+      };
+    }
     const result = await ctx.rest.pruneMembers(input.guild_id, {
       days: input.days,
       includeRoles: input.include_roles,
@@ -95,6 +109,19 @@ export const extraHandlers = [
   }),
 
   defineHandler(bulkDeleteMessages, async (input, ctx) => {
+    if (input.dry_run === true) {
+      // Message ages come from the snowflake timestamps, so this needs no Discord calls.
+      const tooOld = tooOldForBulkDelete(input.message_ids, Date.parse(ctx.nowIso));
+      return {
+        channel_id: input.channel_id,
+        requested: input.message_ids.length,
+        deleted: 0,
+        dry_run: true,
+        would_delete: input.message_ids.length - tooOld.length,
+        blocked_too_old: tooOld.length,
+        blocked_message_ids: tooOld.slice(0, 100),
+      };
+    }
     await ctx.rest.bulkDeleteMessages(input.channel_id, input.message_ids, input.reason);
     return {
       channel_id: input.channel_id,

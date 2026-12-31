@@ -2,6 +2,7 @@ import type { ToolName } from '../types.ts';
 import { TOOL_NAMES } from '../types.ts';
 import type { ToolSpec } from './common.ts';
 import * as analytics from './analytics.ts';
+import * as auditQuery from './audit-query.ts';
 import * as account from './account.ts';
 import * as automation from './automation.ts';
 import * as channels from './channels.ts';
@@ -23,6 +24,7 @@ const SPEC_MODULES = [
   events,
   analytics,
   automation,
+  auditQuery,
 ] as const;
 
 function isToolSpec(value: unknown): value is ToolSpec {
@@ -88,6 +90,7 @@ export function promptIntegrity(names: readonly string[]): string[] {
 export {
   account,
   analytics,
+  auditQuery,
   automation,
   channels,
   events,
@@ -100,6 +103,7 @@ export {
 export * from './analytics.ts';
 export * from './account.ts';
 export * from './audit-actions.ts';
+export * from './audit-query.ts';
 export * from './automation.ts';
 export * from './channels.ts';
 export * from './common.ts';

@@ -4,13 +4,16 @@
  */
 import type {
   DiscordAuditLog,
+  DiscordBan,
   DiscordChannel,
   DiscordGuild,
   DiscordMember,
   DiscordMessage,
   DiscordPartialGuild,
+  DiscordPinnedMessage,
   DiscordRole,
   DiscordScheduledEvent,
+  DiscordThreadMember,
   DiscordUser,
   GatewayBotInfo,
 } from './discord-types.ts';
@@ -149,6 +152,17 @@ export interface EditScheduledEventBody {
   entityType?: 1 | 2 | 3;
 }
 
+/** REST client self-report for `discord://server/status`; never contains tokens. */
+export interface RateLimitHealth {
+  /** Distinct rate-limit buckets the client has seen. */
+  readonly bucketCount: number;
+  /** Buckets whose budget is exhausted until their reset time. */
+  readonly exhaustedBuckets: number;
+  readonly globallyLimited: boolean;
+  /** When the earliest exhausted bucket or the global lock frees up; null when nothing is waiting. */
+  readonly nextResetAt: string | null;
+}
+
 export interface DiscordRestPort {
   getBotIdentity(): Promise<DiscordUser>;
   getUser(userId: string): Promise<DiscordUser>;
@@ -226,6 +240,31 @@ export interface DiscordRestPort {
     rateLimitPerUser?: number;
   }): Promise<DiscordChannel>;
   pinMessage(channelId: string, messageId: string): Promise<void>;
+  unpinMessage(channelId: string, messageId: string): Promise<void>;
+  /** Paginated pin list; `before` is a pinned-at ISO timestamp. */
+  listPinnedMessages(
+    channelId: string,
+    params?: { limit?: number; before?: string },
+  ): Promise<{ items: DiscordPinnedMessage[]; hasMore: boolean }>;
+  /** All currently active (public, private and forum) threads of a guild. */
+  listActiveGuildThreads(guildId: string): Promise<{
+    threads: DiscordChannel[];
+    members: DiscordThreadMember[];
+  }>;
+
+  listGuildBans(
+    guildId: string,
+    params?: { limit?: number; before?: string; after?: string },
+  ): Promise<DiscordBan[]>;
+  getGuildBan(guildId: string, userId: string): Promise<DiscordBan>;
+  /** Count of members Discord would remove; the read counterpart of `pruneMembers`. */
+  countGuildPrune(
+    guildId: string,
+    params: { days: number; includeRoles?: readonly string[] },
+  ): Promise<{ pruned: number }>;
+
+  /** Local rate-limiter snapshot for the status resource; makes no Discord call. */
+  getRateLimitHealth(): Promise<RateLimitHealth>;
 
   getGuildMember(guildId: string, userId: string): Promise<DiscordMember>;
   listGuildMembers(
