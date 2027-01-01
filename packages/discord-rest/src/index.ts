@@ -40,7 +40,7 @@ import type {
 import { parsePermissionBits } from '@discord-mcp/contracts';
 
 export const DISCORD_API_BASE_URL = 'https://discord.com/api/v10';
-export const CLIENT_VERSION = '0.4.0';
+export const CLIENT_VERSION = '0.4.1';
 /** Discord requires `DiscordBot (url, version)`; the URL identifies the project. */
 export const USER_AGENT = `DiscordBot (https://github.com/20Youssef10/discord-mcp, ${CLIENT_VERSION})`;
 

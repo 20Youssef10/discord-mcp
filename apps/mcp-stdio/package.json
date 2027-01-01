@@ -1,12 +1,12 @@
 {
   "name": "@discord-mcp-app/mcp-stdio",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "type": "module",
   "dependencies": {
-    "@discord-mcp/runtime": "^0.4.0",
-    "@discord-mcp/mcp": "^0.4.0",
-    "@discord-mcp/observability": "^0.4.0",
+    "@discord-mcp/runtime": "^0.4.1",
+    "@discord-mcp/mcp": "^0.4.1",
+    "@discord-mcp/observability": "^0.4.1",
     "@modelcontextprotocol/server": "^2.4.0"
   }
 }

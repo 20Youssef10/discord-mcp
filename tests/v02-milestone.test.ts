@@ -962,7 +962,7 @@ describe('npm and MCP Registry packaging', () => {
 
   it('publishes @shinzero/discord-mcp with a bin entry and shipped bundles', () => {
     expect(pkg.name).toBe('@shinzero/discord-mcp');
-    expect(pkg.version).toBe('0.4.0');
+    expect(pkg.version).toBe('0.4.1');
     expect(pkg.private).toBe(false);
     expect(pkg.bin['discord-mcp']).toBe('./bin/discord-mcp.js');
     expect(existsSync(path.join(root, 'bin', 'discord-mcp.js'))).toBe(true);
@@ -979,7 +979,7 @@ describe('npm and MCP Registry packaging', () => {
     expect(serverJson.$schema).toBe(
       'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json',
     );
-    expect(serverJson.name).toBe('io.github.20youssef10/discord-mcp');
+    expect(serverJson.name).toBe('io.github.20Youssef10/discord-mcp');
     expect(serverJson.version).toBe(pkg.version);
     const [npmPackage] = serverJson.packages;
     expect(npmPackage.registryType).toBe('npm');

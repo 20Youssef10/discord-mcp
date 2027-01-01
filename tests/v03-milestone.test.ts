@@ -735,6 +735,6 @@ describe('developer experience and contract checks', () => {
     expect(pkg.files).toContain('bin');
     expect(existsSync(path.join(root, 'bin/init.mjs'))).toBe(true);
     expect(existsSync(path.join(root, 'docs/discord-openapi-routes.json'))).toBe(true);
-    expect(pkg.mcpName).toBe('io.github.20youssef10/discord-mcp');
+    expect(pkg.mcpName).toBe('io.github.20Youssef10/discord-mcp');
   });
 });
