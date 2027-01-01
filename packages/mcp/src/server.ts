@@ -28,7 +28,7 @@ export function buildMcpServer(deps: ServerDeps): McpServer {
   const server = new McpServer(
     {
       name: deps.serviceName ?? 'discord-mcp',
-      version: deps.serviceVersion ?? '0.3.0',
+      version: deps.serviceVersion ?? '0.4.0',
     },
     // Agent guidance shown in the initialize result; the metadata object above cannot carry it.
     { instructions: SERVER_INSTRUCTIONS },
@@ -107,6 +107,24 @@ export function buildMcpServer(deps: ServerDeps): McpServer {
   server.registerResource(
     'discord_guild_events',
     new ResourceTemplate('discord://guilds/{guildId}/events', { list: undefined }),
+    resourceOptions,
+    read,
+  );
+  server.registerResource(
+    'discord_guild_active_threads',
+    new ResourceTemplate('discord://guilds/{guildId}/threads/active', { list: undefined }),
+    resourceOptions,
+    read,
+  );
+  server.registerResource(
+    'discord_guild_automod',
+    new ResourceTemplate('discord://guilds/{guildId}/automod', { list: undefined }),
+    resourceOptions,
+    read,
+  );
+  server.registerResource(
+    'discord_guild_audit_summary',
+    new ResourceTemplate('discord://guilds/{guildId}/audit-summary', { list: undefined }),
     resourceOptions,
     read,
   );

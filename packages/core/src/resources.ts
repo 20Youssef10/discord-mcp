@@ -10,9 +10,12 @@ import type {
 } from '@discord-mcp/contracts';
 import {
   getActivitySummary,
+  getAuditLog,
   getCurrentUser,
   getGuild,
+  listActiveThreads,
   listAnnouncementJobs,
+  listAutomodRules,
   listChannels,
   listGuilds,
   listRoles,
@@ -104,6 +107,63 @@ export class ResourceReader {
         return {
           events: upcoming.slice(0, 25).map(eventView),
           count: upcoming.length,
+        };
+      };
+    } else if (key === 'guilds:{id}:threads/active') {
+      spec = listActiveThreads;
+      load = async () => {
+        const active = await rest.listActiveGuildThreads(guildId ?? '');
+        const threads = active.threads
+          .filter((thread) => policy.isChannelAllowed(thread.id, evaluatedGuildConfig))
+          .sort((a, b) => b.id.localeCompare(a.id));
+        return { threads: threads.map(channelSummary), count: threads.length };
+      };
+    } else if (key === 'guilds:{id}:automod') {
+      spec = listAutomodRules;
+      load = async () => {
+        const rules = await rest.listAutomodRules(guildId ?? '');
+        return {
+          rules: rules.map((rule) => ({
+            id: String(rule.id ?? ''),
+            name: String(rule.name ?? ''),
+            trigger_type: typeof rule.trigger_type === 'number' ? rule.trigger_type : null,
+            enabled: Boolean(rule.enabled),
+            action_types: Array.isArray(rule.actions)
+              ? (rule.actions as Record<string, unknown>[]).map((action) => action.type)
+              : [],
+          })),
+          count: rules.length,
+        };
+      };
+    } else if (key === 'guilds:{id}:audit-summary') {
+      spec = getAuditLog;
+      load = async () => {
+        const log = await rest.getAuditLog(guildId ?? '', { limit: 100 });
+        const entries = log.audit_log_entries ?? [];
+        const counts: Record<string, number> = {};
+        const recent: {
+          id: string;
+          action_type: number;
+          user_id: string | null;
+          target_id: string | null;
+        }[] = [];
+        for (const entry of entries) {
+          const keyName = String(entry.action_type);
+          counts[keyName] = (counts[keyName] ?? 0) + 1;
+          if (recent.length < 10)
+            recent.push({
+              id: entry.id,
+              action_type: entry.action_type,
+              user_id: entry.user_id ?? null,
+              target_id: entry.target_id ?? null,
+            });
+        }
+        return {
+          guild_id: guildId,
+          scanned: entries.length,
+          counts_by_action_type: counts,
+          recent,
+          generated_at: this.deps.clock.nowIso(),
         };
       };
     } else if (key === 'server:{id}:') {

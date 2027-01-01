@@ -92,7 +92,7 @@ describe('v0.3.0 catalog', () => {
   ] as const;
 
   it('registers all four new read tools with valid scopes and untrusted-content notes', () => {
-    expect(CATALOG_TOOL_NAMES).toHaveLength(64);
+    expect(CATALOG_TOOL_NAMES).toHaveLength(84);
     expect([...TOOL_NAMES]).toEqual([...CATALOG_TOOL_NAMES].sort((a, b) => a.localeCompare(b)));
     for (const name of NEW_TOOLS) {
       expect(CATALOG_TOOL_NAMES).toContain(name);

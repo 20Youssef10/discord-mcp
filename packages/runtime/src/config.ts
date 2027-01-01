@@ -18,9 +18,11 @@ export interface Config {
   readonly allowedChannelIds: ReadonlySet<string>;
   readonly enableModeration: boolean;
   readonly enableDirectMessages: boolean;
+  readonly enableWebhooks: boolean;
   readonly messageContent: boolean;
   readonly guildMembers: boolean;
   readonly gateway: boolean;
+  readonly gatewayShard?: { readonly id: number; readonly count: number };
   readonly http: {
     readonly host: string;
     readonly port: number;
@@ -43,6 +45,8 @@ export interface Config {
     };
   };
   readonly storagePath: string;
+  /** When set, use the PostgreSQL adapter instead of SQLite. */
+  readonly postgresUrl?: string;
   readonly automation: { readonly maxScheduleAheadHours: number; readonly pollIntervalMs: number };
   readonly auditRetentionDays: number;
   readonly analyticsRetentionDays: number;
@@ -55,6 +59,17 @@ export interface Config {
   readonly localScopes: string[];
   readonly permissionCacheSeconds: number;
   readonly alertWebhook?: { readonly url: string; readonly secret: string };
+  /** Per-principal action quotas; 0 disables the respective quota. */
+  readonly quotas: {
+    readonly writesPerMinute: number;
+    readonly destructivePerHour: number;
+    readonly messagesPerMinute: number;
+  };
+  /** Confirmation UX: inline single-use tokens or an operator-approved queue. */
+  readonly confirmationMode: 'inline' | 'queue';
+  readonly approvalTtlSeconds: number;
+  /** Normalise zero-width and bidi override characters in untrusted Discord text. */
+  readonly sanitizeUntrustedText: boolean;
 }
 
 export class ConfigError extends Error {
@@ -246,6 +261,30 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     }
   }
 
+  const shardIdRaw = str('GATEWAY_SHARD_ID');
+  const shardCountRaw = str('GATEWAY_SHARD_COUNT');
+  let gatewayShard: { id: number; count: number } | undefined;
+  if (shardIdRaw !== undefined || shardCountRaw !== undefined) {
+    const id = Number(shardIdRaw);
+    const count = Number(shardCountRaw);
+    if (
+      shardIdRaw === undefined ||
+      shardCountRaw === undefined ||
+      !Number.isInteger(id) ||
+      !Number.isInteger(count) ||
+      count < 1 ||
+      count > 16 ||
+      id < 0 ||
+      id >= count
+    ) {
+      problems.push(
+        'GATEWAY_SHARD_ID (0 <= id < count) and GATEWAY_SHARD_COUNT (1-16) must be set together as integers',
+      );
+    } else {
+      gatewayShard = { id, count };
+    }
+  }
+
   const config: Config = {
     nodeEnv: str('NODE_ENV', 'development') ?? 'development',
     botToken,
@@ -256,9 +295,11 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     defaultProfile: choice('DISCORD_DEFAULT_PROFILE', PROFILES, 'read_only'),
     enableModeration: bool('DISCORD_ENABLE_MODERATION', false),
     enableDirectMessages: bool('DISCORD_ENABLE_DIRECT_MESSAGES', false),
+    enableWebhooks: bool('DISCORD_ENABLE_WEBHOOKS', false),
     messageContent: bool('ENABLE_INTENT_MESSAGE_CONTENT', false),
     guildMembers: bool('ENABLE_INTENT_GUILD_MEMBERS', false),
     gateway: bool('ENABLE_GATEWAY', false),
+    ...(gatewayShard ? { gatewayShard } : {}),
     massMentionMode: choice('DISCORD_MASS_MENTION_MODE', ['deny', 'allow'] as const, 'deny'),
     http: {
       host,
@@ -286,6 +327,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
         : {}),
     },
     storagePath: str('STORAGE_PATH', '') ?? '',
+    ...(str('STORAGE_POSTGRES_URL') ? { postgresUrl: str('STORAGE_POSTGRES_URL') } : {}),
     automation: {
       maxScheduleAheadHours: int('AUTOMATION_MAX_SCHEDULE_AHEAD_HOURS', 720, 1, 87_600),
       pollIntervalMs: int('AUTOMATION_POLL_INTERVAL_MS', 1000, 250, 3_600_000),
@@ -300,6 +342,14 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     localScopes,
     permissionCacheSeconds: int('DISCORD_PERMISSION_CACHE_SECONDS', 60, 0, 600),
     ...(alertUrl && alertSecret ? { alertWebhook: { url: alertUrl, secret: alertSecret } } : {}),
+    quotas: {
+      writesPerMinute: int('MCP_QUOTA_WRITES_PER_MINUTE', 0, 0, 10_000),
+      destructivePerHour: int('MCP_QUOTA_DESTRUCTIVE_PER_HOUR', 0, 0, 10_000),
+      messagesPerMinute: int('MCP_QUOTA_MESSAGES_PER_MINUTE', 0, 0, 10_000),
+    },
+    confirmationMode: choice('CONFIRMATION_MODE', ['inline', 'queue'] as const, 'inline'),
+    approvalTtlSeconds: int('APPROVAL_TTL_SECONDS', 900, 60, 86_400),
+    sanitizeUntrustedText: bool('MCP_SANITIZE_UNTRUSTED_TEXT', false),
   };
   if (problems.length > 0) throw new ConfigError(problems);
   return config;

@@ -174,8 +174,40 @@ export function challengeDetail(
       );
       break;
     }
+    case 'discord_delete_channel_permission': {
+      warnings.push(
+        `This removes the permission overwrite for target ${args.target_id ?? '?'} on ${channelLabel(resolvedChannel) || 'the channel'}; the target falls back to inherited permissions.`,
+      );
+      break;
+    }
+    case 'discord_delete_invite': {
+      warnings.push(
+        `This revokes invite "${args.code ?? '?'}" immediately; anyone holding the link loses access.`,
+      );
+      break;
+    }
+    case 'discord_delete_automod_rule': {
+      warnings.push(
+        `This deletes AutoModeration rule ${args.rule_id ?? '?'}; matching content will no longer be blocked or alerted on until a replacement rule exists.`,
+      );
+      break;
+    }
     case 'discord_unban_member': {
       changes.push({ field: 'user_id', after: describeValue(args.user_id) });
+      break;
+    }
+    case 'discord_run_playbook': {
+      const steps = Array.isArray(args.steps) ? (args.steps as Record<string, unknown>[]) : [];
+      for (const [index, step] of steps.entries()) {
+        const kind = typeof step?.kind === 'string' ? step.kind : '?';
+        const detail = describeValue(
+          step?.content ?? step?.name ?? step?.topic ?? step?.seconds ?? step?.message_id,
+        );
+        changes.push({ field: `step_${index + 1}.${kind}`, after: detail });
+      }
+      warnings.push(
+        `This executes ${steps.length} ordered steps as one action. If a step fails, previously applied reversible steps are rolled back in reverse order, but Discord may not undo side effects that are already visible (for example a posted message being briefly seen).`,
+      );
       break;
     }
     default:

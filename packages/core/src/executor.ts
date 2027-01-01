@@ -2,6 +2,7 @@
  * The tool executor: the one place where every tool call passes the authorization chain,
  * the confirmation gate and the Discord permission pre-flight before reaching a handler.
  */
+import { randomBytes } from 'node:crypto';
 import type {
   Clock,
   DiscordChannel,
@@ -44,6 +45,7 @@ export interface ToolContext {
   readonly policy: PolicyEngine;
   readonly audit: AuditService;
   readonly nowIso: string;
+  readonly logger: Logger;
   readonly botUserId: string | null;
   readonly isChannelAllowed: (channelId: string) => boolean;
 }
@@ -89,6 +91,15 @@ export interface ExecutorDeps {
   readonly storage: StoragePort;
   /** Optional HMAC-signed webhook for destructive actions. */
   readonly alerts?: AlertWebhook;
+  /** Per-principal action quotas; zero values disable the respective quota. */
+  readonly quotas?: {
+    readonly writesPerMinute: number;
+    readonly destructivePerHour: number;
+    readonly messagesPerMinute: number;
+  };
+  /** Inline confirmation tokens (default) or an operator-approved queue. */
+  readonly confirmationMode?: 'inline' | 'queue';
+  readonly approvalTtlSeconds?: number;
 }
 
 /** Tools addressed by channel only: the guild is learned from the channel before the policy runs. */
@@ -101,6 +112,15 @@ const CHANNEL_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'discord_get_channel',
   'discord_edit_channel',
   'discord_delete_channel',
+  'discord_edit_channel_permissions',
+  'discord_delete_channel_permission',
+  'discord_list_archived_threads',
+  'discord_update_thread',
+  'discord_create_forum_post',
+  'discord_create_poll',
+  'discord_end_poll',
+  'discord_get_poll_voters',
+  'discord_create_invite',
   'discord_list_messages',
   'discord_get_message',
   'discord_get_message_context',
@@ -176,6 +196,9 @@ export class ToolExecutor {
   private readonly flags: Readonly<Record<FeatureFlag, boolean>>;
   private readonly storage: StoragePort;
   private readonly alerts?: AlertWebhook;
+  private readonly quotas?: ExecutorDeps['quotas'];
+  private readonly confirmationMode: 'inline' | 'queue';
+  private readonly approvalTtlSeconds: number;
   private botUserId: string | null = null;
 
   constructor(deps: ExecutorDeps) {
@@ -192,6 +215,9 @@ export class ToolExecutor {
     this.flags = deps.flags;
     this.storage = deps.storage;
     this.alerts = deps.alerts;
+    this.quotas = deps.quotas;
+    this.confirmationMode = deps.confirmationMode ?? 'inline';
+    this.approvalTtlSeconds = deps.approvalTtlSeconds ?? 900;
   }
 
   /** Every registered spec, in catalog (alphabetical) order. */
@@ -360,6 +386,26 @@ export class ToolExecutor {
         }
         guildId = resolvedChannel.guild_id;
       } else if (
+        (spec.name === 'discord_list_invites' || spec.name === 'discord_list_webhooks') &&
+        channelId &&
+        !guildId
+      ) {
+        const pre = await this.policy.evaluate({
+          principal,
+          tool: spec,
+          guildId: null,
+          channelId: null,
+        });
+        if (!pre.ok) {
+          decision = 'denied';
+          throw new DiscordMcpError(pre.code, pre.message, { details: pre.details });
+        }
+        resolvedChannel = await this.rest.getChannel(channelId);
+        if (!resolvedChannel.guild_id) {
+          throw new DiscordMcpError('VALIDATION_FAILED', 'This channel is not inside a guild.');
+        }
+        guildId = resolvedChannel.guild_id;
+      } else if (
         (spec.name === 'discord_schedule_announcement' ||
           spec.name === 'discord_edit_announcement_job') &&
         channelId &&
@@ -419,6 +465,7 @@ export class ToolExecutor {
         policy: this.policy,
         audit: this.audit,
         nowIso: this.clock.nowIso(),
+        logger: this.logger,
         botUserId,
         isChannelAllowed: (id: string) => this.policy.isChannelAllowed(id, outcome.guildConfig),
       };
@@ -436,36 +483,125 @@ export class ToolExecutor {
       if (spec.requiresConfirmation && !dryRun) {
         const token =
           typeof args.confirmation_token === 'string' ? args.confirmation_token : undefined;
+        const fingerprint = stableStringify(
+          Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'confirmation_token')),
+        );
         if (!token) {
           decision = 'approval_required';
           result = 'rejected';
-          const challenge = await this.confirmations.issue(principal.id, spec.name, args);
-          const detail = challengeDetail(
-            spec.name,
-            args,
-            resolvedChannel,
-            this.clock.now().getTime(),
-          );
-          envelope = {
-            ok: false,
-            error: {
-              code: 'CONFIRMATION_REQUIRED',
-              message:
-                `This action needs confirmation by a human. Show the action to the user, then call ${spec.name} ` +
-                'again with exactly the same arguments and confirmation_token set to the challenge token.',
-              retryable: false,
-              details: { tool: spec.name },
-            },
-            confirmation: {
-              token: challenge.token,
-              expires_at: challenge.expiresAt,
-              action: describeAction(spec, args),
-              arguments: args,
-              ...(detail.changes?.length ? { changes: [...detail.changes] } : {}),
-              ...(detail.warnings?.length ? { warnings: [...detail.warnings] } : {}),
-            },
-          };
-          code = 'CONFIRMATION_REQUIRED';
+          if (this.confirmationMode === 'queue') {
+            // Approval ids double as bearer confirmation tokens, so they are 128-bit random values.
+            const approvalId = `appr_${randomBytes(16).toString('base64url')}`;
+            const expiresAt = new Date(
+              this.clock.now().getTime() + this.approvalTtlSeconds * 1000,
+            ).toISOString();
+            await this.storage.approvals.insert({
+              approvalId,
+              principalId: principal.id,
+              toolName: spec.name,
+              resourceFingerprint: fingerprint,
+              expiresAt,
+              status: 'pending',
+              createdAt: this.clock.nowIso(),
+            });
+            const detail = challengeDetail(
+              spec.name,
+              args,
+              resolvedChannel,
+              this.clock.now().getTime(),
+            );
+            envelope = {
+              ok: false,
+              error: {
+                code: 'CONFIRMATION_QUEUED',
+                message:
+                  `This action is waiting for operator approval (approval_id ${approvalId}). ` +
+                  'An operator approves or rejects it through the admin API or approval CLI; then call ' +
+                  `${spec.name} again with exactly the same arguments and confirmation_token set to the approval_id.`,
+                retryable: true,
+                details: { tool: spec.name, approval_id: approvalId, expires_at: expiresAt },
+              },
+              ...(detail.warnings?.length || detail.changes?.length
+                ? {
+                    confirmation: {
+                      token: approvalId,
+                      expires_at: expiresAt,
+                      action: describeAction(spec, args),
+                      arguments: args,
+                      ...(detail.changes?.length ? { changes: [...detail.changes] } : {}),
+                      ...(detail.warnings?.length ? { warnings: [...detail.warnings] } : {}),
+                    },
+                  }
+                : {}),
+            };
+            code = 'CONFIRMATION_QUEUED';
+          } else {
+            const challenge = await this.confirmations.issue(principal.id, spec.name, args);
+            const detail = challengeDetail(
+              spec.name,
+              args,
+              resolvedChannel,
+              this.clock.now().getTime(),
+            );
+            envelope = {
+              ok: false,
+              error: {
+                code: 'CONFIRMATION_REQUIRED',
+                message:
+                  `This action needs confirmation by a human. Show the action to the user, then call ${spec.name} ` +
+                  'again with exactly the same arguments and confirmation_token set to the challenge token.',
+                retryable: false,
+                details: { tool: spec.name },
+              },
+              confirmation: {
+                token: challenge.token,
+                expires_at: challenge.expiresAt,
+                action: describeAction(spec, args),
+                arguments: args,
+                ...(detail.changes?.length ? { changes: [...detail.changes] } : {}),
+                ...(detail.warnings?.length ? { warnings: [...detail.warnings] } : {}),
+              },
+            };
+            code = 'CONFIRMATION_REQUIRED';
+          }
+        } else if (this.confirmationMode === 'queue') {
+          const approval = await this.storage.approvals.get(token);
+          if (
+            !approval ||
+            approval.principalId !== principal.id ||
+            approval.toolName !== spec.name ||
+            approval.resourceFingerprint !== fingerprint
+          ) {
+            decision = 'denied';
+            throw new DiscordMcpError(
+              'CONFIRMATION_INVALID',
+              'No queued approval matches this caller, tool and arguments.',
+            );
+          }
+          if (approval.status !== 'approved') {
+            decision = 'denied';
+            if (approval.status === 'pending') {
+              throw new DiscordMcpError(
+                'CONFIRMATION_QUEUED',
+                'This approval request is still waiting for an operator to approve it.',
+                { retryable: true, details: { approval_id: approval.approvalId } },
+              );
+            }
+            throw new DiscordMcpError(
+              approval.status === 'rejected' ? 'FORBIDDEN' : 'CONFIRMATION_EXPIRED',
+              approval.status === 'rejected'
+                ? 'The operator rejected this approval request.'
+                : 'The approval is no longer valid (expired or already used).',
+            );
+          }
+          const consumed = await this.storage.approvals.consume(token, this.clock.nowIso());
+          if (!consumed) {
+            decision = 'denied';
+            throw new DiscordMcpError(
+              'CONFIRMATION_EXPIRED',
+              'The approval is no longer valid (expired or already used).',
+            );
+          }
         } else {
           const verdict = await this.confirmations.verify(principal.id, spec.name, args, token);
           if (!verdict.ok) {
@@ -489,6 +625,50 @@ export class ToolExecutor {
             code,
           );
           return { envelope: envelope!, isError: true, decision, result, guildId };
+        }
+      }
+
+      // Per-principal action quotas run after authorization and before any Discord call, so a
+      // denied call costs no rate limit and is audited like any other denial.
+      if (this.quotas && spec.risk !== 'read') {
+        const checks: { group: string; windowSeconds: number; limit: number }[] = [];
+        if (spec.risk === 'destructive' && this.quotas.destructivePerHour > 0) {
+          checks.push({
+            group: 'destructive',
+            windowSeconds: 3600,
+            limit: this.quotas.destructivePerHour,
+          });
+        }
+        if (spec.scopes.includes('discord.messages.write') && this.quotas.messagesPerMinute > 0) {
+          checks.push({
+            group: 'messages',
+            windowSeconds: 60,
+            limit: this.quotas.messagesPerMinute,
+          });
+        }
+        if (this.quotas.writesPerMinute > 0) {
+          checks.push({
+            group: 'writes',
+            windowSeconds: 60,
+            limit: this.quotas.writesPerMinute,
+          });
+        }
+        for (const check of checks) {
+          const verdict = await this.storage.quotas.consume({
+            principalId: principal.id,
+            actionGroup: check.group,
+            windowSeconds: check.windowSeconds,
+            limit: check.limit,
+            nowIso: this.clock.nowIso(),
+          });
+          if (!verdict.allowed) {
+            decision = 'denied';
+            throw new DiscordMcpError(
+              'QUOTA_EXCEEDED',
+              `The caller exceeded the ${check.group} quota (${check.limit} per ${check.windowSeconds}s). Retry after ${verdict.resetAt}.`,
+              { retryable: true, details: { quota: check.group, reset_at: verdict.resetAt } },
+            );
+          }
         }
       }
 

@@ -1,7 +1,11 @@
 /** Composition root: wires storage, Discord client, policy, audit, analytics, automation and the executor. */
 import { RandomIds, SystemClock, createMetrics } from '@discord-mcp/observability';
 import type { Clock, IdGenerator, Logger, Principal, StoragePort } from '@discord-mcp/contracts';
-import { createMemoryStorage, createSqliteStorage } from '@discord-mcp/storage';
+import {
+  createMemoryStorage,
+  createPostgresStorage,
+  createSqliteStorage,
+} from '@discord-mcp/storage';
 import { DiscordRestClient } from '@discord-mcp/discord-rest';
 import { AuditService } from '@discord-mcp/audit';
 import { AnalyticsService } from '@discord-mcp/analytics';
@@ -14,6 +18,7 @@ import {
   ResourceReader,
   ToolExecutor,
   PROMPT_DEFINITIONS,
+  configureTextSanitizer,
 } from '@discord-mcp/core';
 import type { Config } from './config.ts';
 
@@ -57,9 +62,11 @@ export async function createContainer(
   const metrics = createMetrics();
   const storage =
     overrides.storage ??
-    (config.storagePath && config.storagePath !== ':memory:'
-      ? await createSqliteStorage(config.storagePath)
-      : createMemoryStorage());
+    (config.postgresUrl
+      ? await createPostgresStorage(config.postgresUrl)
+      : config.storagePath && config.storagePath !== ':memory:'
+        ? await createSqliteStorage(config.storagePath)
+        : createMemoryStorage());
   const rest =
     overrides.rest ??
     new DiscordRestClient({
@@ -73,6 +80,7 @@ export async function createContainer(
     guildMembers: config.guildMembers,
     moderation: config.enableModeration,
     directMessages: config.enableDirectMessages,
+    webhooks: config.enableWebhooks,
   };
   const policy = new PolicyEngine({
     config: {
@@ -107,6 +115,7 @@ export async function createContainer(
   const alerts = config.alertWebhook
     ? new AlertWebhook({ ...config.alertWebhook, clock, logger })
     : undefined;
+  configureTextSanitizer(config.sanitizeUntrustedText);
   const confirmations = new ConfirmationService({
     approvals: storage.approvals,
     clock,
@@ -127,6 +136,9 @@ export async function createContainer(
     flags,
     storage,
     alerts,
+    quotas: config.quotas,
+    confirmationMode: config.confirmationMode,
+    approvalTtlSeconds: config.approvalTtlSeconds,
   });
   const runner = new AutomationRunner({
     automation,

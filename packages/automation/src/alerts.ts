@@ -119,7 +119,7 @@ export class AlertWebhook {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'User-Agent': 'DiscordBot (https://github.com/20Youssef10/discord-mcp, v0.3.0)',
+          'User-Agent': 'DiscordBot (https://github.com/20Youssef10/discord-mcp, v0.4.0)',
           'X-Discord-Mcp-Timestamp': timestamp,
           'X-Discord-Mcp-Signature': signature,
           'X-Discord-Mcp-Event': event.type,

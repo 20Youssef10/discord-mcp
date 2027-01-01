@@ -11,7 +11,7 @@ import {
   requireBearerAuth,
 } from '@modelcontextprotocol/server';
 import type { McpServer } from '@modelcontextprotocol/server';
-import type { Logger, Principal } from '@discord-mcp/contracts';
+import type { ApprovalStore, Clock, Logger, Principal } from '@discord-mcp/contracts';
 import { DiscordMcpError, MCP_SCOPES } from '@discord-mcp/contracts';
 import type { MetricsRegistry } from '@discord-mcp/observability';
 import type { TokenVerifier } from './auth.ts';
@@ -44,6 +44,9 @@ export interface HttpAppDeps {
   readonly metrics: MetricsRegistry;
   readonly serviceName: string;
   readonly oidcIssuer?: string;
+  /** Queue-mode approval administration; when absent the /admin routes return 404. */
+  readonly approvals?: ApprovalStore;
+  readonly clock?: Clock;
 }
 
 export interface HttpApp {
@@ -147,6 +150,66 @@ export function createHttpApp(deps: HttpAppDeps): HttpApp {
       }
       return new Response(deps.metrics.render(), {
         headers: { 'content-type': 'text/plain; version=0.0.4' },
+      });
+    }
+    if (url.pathname === '/admin/approvals' || url.pathname.startsWith('/admin/approvals/')) {
+      if (!deps.approvals) {
+        return Response.json({ error: { code: -32601, message: 'Not found' } }, { status: 404 });
+      }
+      const originProblem = originValidationResponse(request, [...deps.allowedOrigins]);
+      if (originProblem) return originProblem;
+      const auth = await authenticate(request);
+      if (auth instanceof Response) return auth;
+      const scopes = auth.scopes ?? [];
+      const allowed =
+        scopes.includes('*') ||
+        scopes.includes('discord.automation.write') ||
+        scopes.includes('discord.audit.read');
+      if (!allowed) {
+        return Response.json(
+          {
+            error: {
+              code: 'FORBIDDEN',
+              message: 'Approval administration requires an operator scope.',
+            },
+          },
+          { status: 403 },
+        );
+      }
+      const clock = deps.clock ?? { now: () => new Date(), nowIso: () => new Date().toISOString() };
+      if (url.pathname === '/admin/approvals') {
+        if (request.method !== 'GET') {
+          return Response.json({ error: { code: 'METHOD_NOT_ALLOWED' } }, { status: 405 });
+        }
+        const status = url.searchParams.get('status') ?? undefined;
+        const validStatuses = ['pending', 'approved', 'rejected', 'expired', 'consumed'];
+        if (status && !validStatuses.includes(status)) {
+          return Response.json({ error: { code: 'VALIDATION_FAILED' } }, { status: 400 });
+        }
+        const approvals = await deps.approvals.list(
+          status as 'pending' | 'approved' | 'rejected' | 'expired' | 'consumed' | undefined,
+        );
+        return Response.json({ approvals, count: approvals.length });
+      }
+      const match = /^\/admin\/approvals\/([^/]+)\/(approve|reject)$/.exec(url.pathname);
+      if (!match || request.method !== 'POST') {
+        return Response.json({ error: { code: -32601, message: 'Not found' } }, { status: 404 });
+      }
+      const approvalId = decodeURIComponent(match[1] ?? '');
+      const existing = await deps.approvals.get(approvalId);
+      if (!existing) {
+        return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+      }
+      const changed = await deps.approvals.setStatus(
+        approvalId,
+        match[2] === 'approve' ? 'approved' : 'rejected',
+      );
+      if (!changed) {
+        return Response.json({ error: { code: 'CONFLICT' } }, { status: 409 });
+      }
+      return Response.json({
+        approval: { ...existing, status: match[2] === 'approve' ? 'approved' : 'rejected' },
+        decided_at: clock.nowIso(),
       });
     }
     const wellKnown = [

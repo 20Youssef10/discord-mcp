@@ -19,6 +19,8 @@ export const ChannelId = Snowflake.describe('Discord channel ID');
 export const UserId = Snowflake.describe('Discord user ID');
 export const MessageId = Snowflake.describe('Discord message ID');
 export const EventId = Snowflake.describe('Discord scheduled event ID');
+export const RuleOrUserId = Snowflake.describe('Discord AutoMod rule or user ID');
+export const RoleOrUserId = Snowflake.describe('Discord role ID');
 
 /** ISO 8601 with an explicit offset (`Z` or `+HH:MM`). A date without a time zone is rejected. */
 export const IsoDateTime = z.iso
@@ -490,6 +492,13 @@ const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'discord_search_channel_history',
   'discord_list_reactions',
   'discord_list_scheduled_event_users',
+  'discord_list_automod_rules',
+  'discord_list_archived_threads',
+  'discord_get_poll_voters',
+  'discord_list_invites',
+  'discord_list_webhooks',
+  'discord_list_emojis',
+  'discord_list_stickers',
   'discord_get_current_user',
 ]);
 

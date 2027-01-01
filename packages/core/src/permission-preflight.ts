@@ -148,6 +148,42 @@ export function permissionRequirement(
     case 'discord_ban_member':
     case 'discord_unban_member':
       return guild(['BAN_MEMBERS']);
+    case 'discord_list_automod_rules':
+    case 'discord_create_automod_rule':
+    case 'discord_edit_automod_rule':
+    case 'discord_delete_automod_rule':
+      return guild(['MANAGE_GUILD']);
+    case 'discord_edit_channel_permissions':
+    case 'discord_delete_channel_permission':
+      return channel(['MANAGE_ROLES']);
+    case 'discord_edit_member': {
+      const required: PermissionName[] = [];
+      if (args.nick !== undefined) required.push('MANAGE_NICKNAMES');
+      if (args.mute !== undefined || args.deaf !== undefined) required.push('MUTE_MEMBERS');
+      if (args.voice_channel_id !== undefined) required.push('MOVE_MEMBERS');
+      return guild(required);
+    }
+    case 'discord_list_archived_threads':
+      return channel(['VIEW_CHANNEL', 'READ_MESSAGE_HISTORY']);
+    case 'discord_update_thread':
+      return channel(['MANAGE_THREADS']);
+    case 'discord_create_forum_post':
+      return channel(['VIEW_CHANNEL', 'SEND_MESSAGES', 'CREATE_PUBLIC_THREADS']);
+    case 'discord_create_poll':
+    case 'discord_end_poll':
+      return channel(['VIEW_CHANNEL', 'SEND_MESSAGES']);
+    case 'discord_get_poll_voters':
+      return channel(['VIEW_CHANNEL', 'READ_MESSAGE_HISTORY']);
+    case 'discord_list_invites':
+      return args.channel_id !== undefined ? channel(['MANAGE_CHANNELS']) : guild(['MANAGE_GUILD']);
+    case 'discord_create_invite':
+      return channel(['CREATE_INSTANT_INVITE']);
+    case 'discord_delete_invite':
+      return guild(['MANAGE_GUILD']);
+    case 'discord_list_webhooks':
+      return args.channel_id !== undefined
+        ? channel(['MANAGE_WEBHOOKS'])
+        : guild(['MANAGE_WEBHOOKS']);
     case 'discord_create_scheduled_event':
       return guild([], [['CREATE_EVENTS'], ['MANAGE_EVENTS']]);
     case 'discord_edit_scheduled_event':

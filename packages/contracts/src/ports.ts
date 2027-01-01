@@ -329,6 +329,91 @@ export interface DiscordRestPort {
   ): Promise<DiscordScheduledEvent>;
   deleteScheduledEvent(guildId: string, eventId: string): Promise<void>;
 
+  /** AutoMod rules: raw Discord v10 objects with snake_case fields. */
+  listAutomodRules(guildId: string): Promise<Record<string, unknown>[]>;
+  getAutomodRule(guildId: string, ruleId: string): Promise<Record<string, unknown>>;
+  createAutomodRule(
+    guildId: string,
+    body: Record<string, unknown>,
+    reason?: string,
+  ): Promise<Record<string, unknown>>;
+  editAutomodRule(
+    guildId: string,
+    ruleId: string,
+    body: Record<string, unknown>,
+    reason?: string,
+  ): Promise<Record<string, unknown>>;
+  deleteAutomodRule(guildId: string, ruleId: string, reason?: string): Promise<void>;
+
+  // ---- Phase 3 community & safety ---------------------------------------------------------
+
+  putChannelPermission(
+    channelId: string,
+    targetId: string,
+    body: { type: 0 | 1; allow?: string; deny?: string },
+    reason?: string,
+  ): Promise<void>;
+  deleteChannelPermission(channelId: string, targetId: string, reason?: string): Promise<void>;
+  patchGuildMember(
+    guildId: string,
+    userId: string,
+    body: { nick?: string | null; mute?: boolean; deaf?: boolean; channel_id?: string | null },
+    reason?: string,
+  ): Promise<void>;
+  listArchivedThreads(
+    channelId: string,
+    kind: 'public' | 'private',
+    params?: { limit?: number; before?: string },
+  ): Promise<{ threads: DiscordChannel[]; has_more: boolean }>;
+  updateThread(
+    channelId: string,
+    body: {
+      name?: string;
+      archived?: boolean;
+      locked?: boolean;
+      auto_archive_duration?: 60 | 1440 | 4320 | 10080;
+      rate_limit_per_user?: number | null;
+    },
+  ): Promise<DiscordChannel>;
+  createForumPost(
+    channelId: string,
+    body: {
+      thread_name: string;
+      content?: string;
+      embeds?: EmbedInput[];
+      applied_tags?: string[];
+      auto_archive_duration?: 60 | 1440 | 4320 | 10080;
+    },
+  ): Promise<DiscordChannel>;
+  createPollMessage(
+    channelId: string,
+    body: {
+      question: string;
+      answers: string[];
+      duration_hours: number;
+      allow_multiselect?: boolean;
+    },
+  ): Promise<DiscordMessage>;
+  endPoll(channelId: string, messageId: string): Promise<void>;
+  getPollVoters(
+    channelId: string,
+    messageId: string,
+    answerId: number,
+    params?: { limit?: number; after?: string },
+  ): Promise<{ users: DiscordUser[]; has_more: boolean }>;
+  listChannelInvites(channelId: string): Promise<Record<string, unknown>[]>;
+  listGuildInvites(guildId: string): Promise<Record<string, unknown>[]>;
+  createInvite(
+    channelId: string,
+    body: { max_age_seconds?: number; max_uses?: number; temporary?: boolean; unique?: boolean },
+    reason?: string,
+  ): Promise<Record<string, unknown>>;
+  deleteInvite(code: string, reason?: string): Promise<void>;
+  listChannelWebhooks(channelId: string): Promise<Record<string, unknown>[]>;
+  listGuildWebhooks(guildId: string): Promise<Record<string, unknown>[]>;
+  listGuildEmojis(guildId: string): Promise<Record<string, unknown>[]>;
+  listGuildStickers(guildId: string): Promise<Record<string, unknown>[]>;
+
   getGatewayBot(): Promise<GatewayBotInfo>;
 }
 
@@ -371,6 +456,10 @@ export interface AuditEvent {
   discordStatus: number | null;
   correlationId: string;
   metadata: Record<string, unknown>;
+  /** Hash of the previous audit row; null for the first row of the chain. */
+  prevHash?: string | null;
+  /** SHA-256 over the row content and prevHash; tamper evidence for the audit trail. */
+  rowHash?: string;
 }
 
 export interface AuditQueryFilter {
@@ -445,7 +534,7 @@ export interface AutomationJob {
   updatedAt: string;
 }
 
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'consumed';
 
 export interface ApprovalRequest {
   approvalId: string;
@@ -472,6 +561,10 @@ export interface PrincipalPolicyStore {
 export interface AuditStore {
   append(event: AuditEvent): Promise<void>;
   query(filter: AuditQueryFilter): Promise<AuditEvent[]>;
+  /** Hash of the most recently appended row, or null when the audit trail is empty. */
+  lastHash(): Promise<string | null>;
+  /** All rows in insertion order, for hash-chain verification and export. */
+  all(): Promise<AuditEvent[]>;
   /** Deletes events older than the cutoff; returns how many were removed. */
   purgeBefore(cutoffIso: string): Promise<number>;
 }
@@ -509,6 +602,8 @@ export interface AutomationJobStore {
 export interface ApprovalStore {
   insert(approval: ApprovalRequest): Promise<void>;
   get(approvalId: string): Promise<ApprovalRequest | null>;
+  /** Lists approvals, optionally filtered by status, newest first. */
+  list(status?: ApprovalStatus): Promise<ApprovalRequest[]>;
   /** Transitions a `pending` approval; returns false when it was no longer pending. */
   setStatus(approvalId: string, status: Exclude<ApprovalStatus, 'pending'>): Promise<boolean>;
   /** Atomically approves a pending, unexpired approval; false when used, expired or missing. */
@@ -516,8 +611,28 @@ export interface ApprovalStore {
   purgeExpired(nowIso: string): Promise<number>;
 }
 
+export interface QuotaCheck {
+  readonly principalId: string;
+  readonly actionGroup: string;
+  readonly windowSeconds: number;
+  readonly limit: number;
+  readonly nowIso: string;
+}
+
+export interface QuotaDecision {
+  readonly allowed: boolean;
+  readonly remaining: number;
+  readonly resetAt: string;
+}
+
+export interface ActionQuotaStore {
+  /** Atomically consumes one unit of a principal's sliding-window quota. */
+  consume(check: QuotaCheck): Promise<QuotaDecision>;
+}
+
 export interface StoragePort {
-  readonly kind: 'memory' | 'sqlite';
+  readonly kind: 'memory' | 'sqlite' | 'postgres';
+  readonly quotas: ActionQuotaStore;
   readonly guildConfig: GuildConfigStore;
   readonly principalPolicy: PrincipalPolicyStore;
   readonly audit: AuditStore;

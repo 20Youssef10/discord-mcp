@@ -1,6 +1,6 @@
 # discord-mcp
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server for Discord communities: 64 tools, 8 prompts, 2 static resources and 6 resource templates for guilds, channels, messages, members, roles, moderation, scheduled events, audit logs, analytics, scheduled announcements and the bot account itself (identity, global user lookup, opt-in direct messages, leave guild, prune, bulk delete, reactions, crossposts). High-impact writes support `dry_run` previews, confirmation challenges carry human-readable diffs, and the package is runnable with `npx -y @shinzero/discord-mcp`.
+A [Model Context Protocol](https://modelcontextprotocol.io) server for Discord communities: 84 tools, 8 prompts, 2 static resources and 9 resource templates for guilds, channels, messages, members, roles, moderation, scheduled events, audit logs, analytics, scheduled announcements and the bot account itself (identity, global user lookup, opt-in direct messages, leave guild, prune, bulk delete, reactions, crossposts). High-impact writes support `dry_run` previews, confirmation challenges carry human-readable diffs, and the package is runnable with `npx -y @shinzero/discord-mcp`.
 
 It is platform neutral: standard Node.js (22.18 or newer), stdio or self-hosted Streamable HTTP, SQLite or in-memory storage, no vendor-specific runtime. It runs on Linux, macOS and Windows, bare metal, a container or any Node host.
 
@@ -205,6 +205,35 @@ flags, rate-limit health — no secrets) are new resources. Operators edit store
   `npm run openapi:check` (also run in CI) validating every REST route against Discord's official
   v10 OpenAPI snapshot.
 
+### v0.4.0 additions: community & safety depth, quotas and tamper-evident audit
+
+- **AutoMod CRUD:** `discord_list_automod_rules`, `discord_create_automod_rule`,
+  `discord_edit_automod_rule`, `discord_delete_automod_rule` (keyword/harmful-link/spam/
+  mention-spam/preset triggers, block/alert/timeout actions, Manage Guild).
+- **Channel overwrites:** `discord_edit_channel_permissions` and the confirmed
+  `discord_delete_channel_permission`; the bot cannot grant permissions it does not hold.
+- **Community tools:** `discord_edit_member`, `discord_list_archived_threads`,
+  `discord_update_thread`, `discord_create_forum_post`, `discord_create_poll` /
+  `discord_end_poll` / `discord_get_poll_voters`, `discord_list_invites` /
+  `discord_create_invite` / `discord_delete_invite`, `discord_list_emojis`,
+  `discord_list_stickers` and opt-in `discord_list_webhooks` (webhook tokens are always stripped).
+- **Multi-step playbooks:** `discord_run_playbook` executes 2-5 ordered steps (slowmode, notice,
+  thread, pin, topic) as one confirmed action; a failing step triggers a reverse-order rollback and
+  the result reports every step plus what was undone. `dry_run: true` previews the plan.
+- **Per-principal quotas:** `MCP_QUOTA_WRITES_PER_MINUTE`, `MCP_QUOTA_DESTRUCTIVE_PER_HOUR` and
+  `MCP_QUOTA_MESSAGES_PER_MINUTE` cap runaway agent loops before any Discord call; denials are
+  audited with `QUOTA_EXCEEDED`.
+- **Queue approvals:** `CONFIRMATION_MODE=queue` turns destructive calls into pending approvals
+  (`CONFIRMATION_QUEUED`) managed through `GET/POST /admin/approvals` (bearer auth) or
+  `scripts/approval-cli.mjs`; the original caller replays the call with the approval id.
+- **Tamper-evident audit:** audit rows are SHA-256 hash-chained (`prev_hash` -> `row_hash`);
+  `scripts/audit-verify.mjs` proves the chain and `scripts/audit-export.mjs` exports filtered
+  rows as JSONL or CSV.
+- **Scale:** optional PostgreSQL storage adapter (`STORAGE_POSTGRES_URL`, `pg`), Gateway sharding
+  (`GATEWAY_SHARD_ID` / `GATEWAY_SHARD_COUNT`) and an activity-summary spike detector
+  (`anomalies` in `discord_get_activity_summary`). `MCP_SANITIZE_UNTRUSTED_TEXT=true` strips
+  zero-width/bidi characters from Discord-authored text.
+
 ## Client compatibility
 
 The server speaks stdio and the MCP Streamable HTTP transport (spec 2026-07-28) through the
@@ -223,13 +252,13 @@ Beyond the wire protocol, for agent and client compatibility:
 - every result is JSON with `structuredContent` (the envelope: `ok`, then `data` or `error` with a
   stable code and a readable message), and tool failures are `isError` results rather than protocol
   errors, so agents can read them and recover;
-- `tools/list` is deterministic (sorted by name): 64 tools total, 22 visible at the default
+- `tools/list` is deterministic (sorted by name): 84 tools total, 27 visible at the default
   `read_only` profile, and clients can page the list;
 - prompts expose argument metadata, and resources are standard `discord://` templates.
 
 ## Verification
 
-This delivery was checked on Linux with Node v26.15.1 (engine floor: Node 22.18). `npm run check` is green in all four stages: the TypeScript compiler reports 0 errors, eslint reports 0 problems, Prettier finds no differences, and vitest passes 263 of 263 tests across 35 files (about 77.6% statement coverage), including the security, protocol, retention, tools/list, shutdown and v0.2.0/v0.3.0 milestone suites. `npm run build` bundles all three apps with esbuild, and both transports answer smoke requests: stdio and HTTP both return `instructions` and list tools (22 at the default `read_only` profile, 60 at `admin` with the moderation flag), and HTTP serves `GET /healthz`, returns `401` for a wrong bearer token and completes `initialize` and `tools/list` with a static token. The `discord-mcp` bin launcher was exercised over stdio the same way, and `scripts/policy-cli.mjs` was driven against a throwaway SQLite database (set, get, list, delete, invalid-input paths), `discord-mcp init` was exercised non-interactively, and `scripts/check-openapi.mjs` validated all 55 REST routes against Discord's official OpenAPI v10 snapshot. No request was sent to the live Discord API: the REST client is tested against a mock `fetch` and the executor against a fake REST port, so real rate limiting, permissions and intents are covered only as far as the documented behaviour goes.
+This delivery was checked on Linux with Node v26.15.1 (engine floor: Node 22.18). `npm run check` is green in all four stages: the TypeScript compiler reports 0 errors, eslint reports 0 problems, Prettier finds no differences, and vitest passes 282 of 282 tests across 36 files (about 74% statement coverage), including the security, protocol, retention, tools/list, shutdown and v0.2.0/v0.3.0/v0.4.0 milestone suites. `npm run build` bundles all three apps with esbuild, and both transports answer smoke requests: stdio and HTTP both return `instructions` and list tools (27 at the default `read_only` profile), and HTTP serves `GET /healthz`, returns `401` for a wrong bearer token and completes `initialize` and `tools/list` with a static token. The `discord-mcp` bin launcher was exercised over stdio the same way, and `scripts/policy-cli.mjs` was driven against a throwaway SQLite database (set, get, list, delete, invalid-input paths), `discord-mcp init` was exercised non-interactively, and `scripts/check-openapi.mjs` validated all REST routes against Discord's official OpenAPI v10 snapshot. No request was sent to the live Discord API: the REST client is tested against a mock `fetch` and the executor against a fake REST port, so real rate limiting, permissions and intents are covered only as far as the documented behaviour goes.
 
 Run `npm run check`. Individually: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`; `npm run build` and `npm run test:coverage` are separate. After building, `node apps/mcp-http/dist/index.js --run-due-jobs` applies pending migrations and processes due announcements once. `npm run storage:migrate` migrates a SQLite file without starting a server.
 

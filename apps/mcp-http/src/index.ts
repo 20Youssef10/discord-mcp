@@ -58,6 +58,8 @@ async function main(): Promise<void> {
     metrics: container.metrics,
     serviceName: 'discord-mcp',
     oidcIssuer: config.auth.oidc?.issuer,
+    approvals: container.storage.approvals,
+    clock: container.clock,
   });
   const server = createNodeServer(app, {
     logger,

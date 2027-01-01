@@ -1,6 +1,6 @@
 {
   "name": "@shinzero/discord-mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "mcpName": "io.github.20youssef10/discord-mcp",
   "private": false,
   "description": "Platform-neutral Discord MCP server: transport-independent core, stdio + Streamable HTTP transports, policy engine, audit, analytics and automation.",

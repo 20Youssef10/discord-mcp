@@ -181,12 +181,71 @@ export class AnalyticsService {
   }): Promise<GetActivitySummaryOutput> {
     const metrics = input.metrics && input.metrics.length > 0 ? input.metrics : ANALYTICS_METRICS;
     const buckets = enumerateBuckets(input.from, input.to, input.granularity);
-    const points = await this.store.query({
+    const baselineFrom = addDays(input.from, -14);
+    const allPoints = await this.store.query({
       guildId: input.guildId,
-      fromDay: input.from,
+      fromDay: baselineFrom,
       toDay: input.to,
     });
+    const points = allPoints.filter((point) => point.dayUtc >= input.from);
     const notes: string[] = [];
+    // Spike detector: a day whose counter exceeds twice the mean of the previous 7 days.
+    const anomalyMetrics = new Set([
+      'tool_calls',
+      'messages_sent',
+      'jobs_failed',
+      'api_errors',
+      'rate_limited',
+    ]);
+    const anomalies: {
+      metric: AnalyticsMetric;
+      day: string;
+      value: number;
+      baseline_mean: number;
+      baseline_days: number;
+      ratio: number;
+    }[] = [];
+    const dailyTotals = new Map<string, Map<string, number>>();
+    for (const point of allPoints) {
+      if (!anomalyMetrics.has(point.metricName)) continue;
+      const perDay = dailyTotals.get(point.metricName) ?? new Map<string, number>();
+      perDay.set(point.dayUtc, (perDay.get(point.dayUtc) ?? 0) + point.value);
+      dailyTotals.set(point.metricName, perDay);
+    }
+    for (const [metric, perDay] of dailyTotals) {
+      let cursor = input.from;
+      let guard = 0;
+      while (cursor <= input.to && guard < 800) {
+        const value = perDay.get(cursor) ?? 0;
+        if (value >= 5) {
+          let sum = 0;
+          let days = 0;
+          for (let offset = 1; offset <= 7; offset += 1) {
+            const day = addDays(cursor, -offset);
+            if (perDay.has(day)) {
+              sum += perDay.get(day) ?? 0;
+              days += 1;
+            }
+          }
+          if (days >= 3) {
+            const mean = sum / days;
+            if (mean > 0 && value > mean * 2) {
+              anomalies.push({
+                metric: metric as AnalyticsMetric,
+                day: cursor,
+                value,
+                baseline_mean: Number(mean.toFixed(2)),
+                baseline_days: days,
+                ratio: Number((value / mean).toFixed(2)),
+              });
+            }
+          }
+        }
+        cursor = addDays(cursor, 1);
+        guard += 1;
+      }
+    }
+    anomalies.sort((a, b) => b.ratio - a.ratio);
     const series = metrics.map((metric) => {
       const mine = points.filter((point) => point.metricName === metric);
       if (mine.length === 0) {
@@ -224,6 +283,7 @@ export class AnalyticsService {
       granularity: input.granularity,
       metrics: series,
       buckets: buckets.length,
+      anomalies: anomalies.slice(0, 20),
       note: notes.length
         ? `${notes.join('; ')}. Data starts when the server was first used with the guild.`
         : '',

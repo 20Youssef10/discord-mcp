@@ -1,6 +1,6 @@
 {
   "name": "@discord-mcp/mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -8,9 +8,9 @@
   },
   "types": "./src/index.ts",
   "dependencies": {
-    "@discord-mcp/contracts": "^0.3.0",
-    "@discord-mcp/core": "^0.3.0",
-    "@discord-mcp/observability": "^0.3.0",
+    "@discord-mcp/contracts": "^0.4.0",
+    "@discord-mcp/core": "^0.4.0",
+    "@discord-mcp/observability": "^0.4.0",
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.4.0",
     "jose": "^6.2.18",

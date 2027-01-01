@@ -1,11 +1,11 @@
 {
   "name": "@discord-mcp-app/discord-gateway",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "dependencies": {
-    "@discord-mcp/runtime": "^0.3.0",
-    "@discord-mcp/discord-gateway": "^0.3.0",
-    "@discord-mcp/observability": "^0.3.0"
+    "@discord-mcp/runtime": "^0.4.0",
+    "@discord-mcp/discord-gateway": "^0.4.0",
+    "@discord-mcp/observability": "^0.4.0"
   }
 }

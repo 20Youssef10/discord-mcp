@@ -95,6 +95,18 @@ export const getActivitySummary = defineTool({
     granularity: Granularity,
     metrics: z.array(MetricSeries),
     buckets: z.number().int().describe('Number of buckets in the window'),
+    anomalies: z
+      .array(
+        z.object({
+          metric: z.enum(ANALYTICS_METRICS),
+          day: IsoDate,
+          value: z.number(),
+          baseline_mean: z.number(),
+          baseline_days: z.number().int(),
+          ratio: z.number(),
+        }),
+      )
+      .describe('Days whose counter exceeded twice the previous 7-day baseline (spike detector)'),
     note: z.string().describe('Data availability notes; empty when every series is complete'),
   }),
 });

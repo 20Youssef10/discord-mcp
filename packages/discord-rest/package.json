@@ -1,6 +1,6 @@
 {
   "name": "@discord-mcp/discord-rest",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -8,6 +8,6 @@
   },
   "types": "./src/index.ts",
   "dependencies": {
-    "@discord-mcp/contracts": "^0.3.0"
+    "@discord-mcp/contracts": "^0.4.0"
   }
 }

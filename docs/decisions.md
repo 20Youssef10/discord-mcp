@@ -184,3 +184,23 @@ human might also want are one dry run away.
   the HMAC-SHA256 signature covers `<unix timestamp>.<body>`, and requests use `redirect: 'error'`
   to keep signatures and payloads from being forwarded. Delivery failures are logged and never
   break the underlying tool call or job runner.
+
+## 26. v0.4.0 safety depth, quotas and tamper-evident audit
+
+- **Playbooks are gated like any other tool.** `discord_run_playbook` is one confirmed call whose
+  challenge decodes every step; each step is checked against the bot's Discord permissions and the
+  mention policy before it runs. Rollback is best-effort and reverse-ordered — it cannot undo
+  effects that were already visible, which the challenge warning states explicitly.
+- **Quotas count executions, not challenges.** Quota consumption happens after the confirmation
+  gate, so requesting a challenge never burns quota; only executed writes/destructive actions do.
+  Quota state lives in storage (`quota_window`), so multi-replica deployments share one window.
+- **Queue approvals bind to caller, tool and exact arguments.** The approval id doubles as the
+  confirmation token and is 128 bits of randomness; only an `approved` row can be consumed, exactly
+  once. Operators manage the queue over the same bearer-authenticated HTTP surface (or the CLI),
+  never through Discord UI.
+- **Audit hashes chain over the row content only.** `row_hash = SHA-256(canonical(row body,
+  prev_hash))`; retention deletion intentionally truncates the chain (verify reports the break at
+  the first remaining row), which is why export-then-verify is the operator workflow.
+- **Postgres is an adapter, not a new architecture.** The `pg`-based `PostgresStorage` implements
+  the same `StoragePort` contracts and keeps ISO timestamps; `claimDue` uses `FOR UPDATE SKIP
+  LOCKED` so one scheduler per storage file stays the rule across replicas.

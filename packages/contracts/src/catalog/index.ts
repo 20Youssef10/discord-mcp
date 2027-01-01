@@ -4,19 +4,24 @@ import type { ToolSpec } from './common.ts';
 import * as analytics from './analytics.ts';
 import * as auditQuery from './audit-query.ts';
 import * as account from './account.ts';
+import * as automod from './automod.ts';
 import * as automation from './automation.ts';
 import * as channels from './channels.ts';
+import * as community from './community.ts';
 import * as events from './events.ts';
 import * as guilds from './guilds.ts';
 import * as members from './members.ts';
 import * as messages from './messages.ts';
 import * as moderation from './moderation.ts';
+import * as playbooks from './playbooks.ts';
 import * as roles from './roles.ts';
 
 const SPEC_MODULES = [
   account,
+  automod,
   guilds,
   channels,
+  community,
   messages,
   members,
   roles,
@@ -24,6 +29,7 @@ const SPEC_MODULES = [
   events,
   analytics,
   automation,
+  playbooks,
   auditQuery,
 ] as const;
 
@@ -90,6 +96,7 @@ export function promptIntegrity(names: readonly string[]): string[] {
 export {
   account,
   analytics,
+  automod,
   auditQuery,
   automation,
   channels,
@@ -98,18 +105,22 @@ export {
   members,
   messages,
   moderation,
+  playbooks,
   roles,
 };
 export * from './analytics.ts';
+export * from './automod.ts';
 export * from './account.ts';
 export * from './audit-actions.ts';
 export * from './audit-query.ts';
 export * from './automation.ts';
 export * from './channels.ts';
+export * from './community.ts';
 export * from './common.ts';
 export * from './events.ts';
 export * from './guilds.ts';
 export * from './members.ts';
 export * from './messages.ts';
 export * from './moderation.ts';
+export * from './playbooks.ts';
 export * from './roles.ts';

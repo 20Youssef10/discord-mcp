@@ -24,6 +24,7 @@ async function main(): Promise<void> {
     intents,
     analytics: container.analytics,
     logger,
+    ...(config.gatewayShard ? { shard: config.gatewayShard } : {}),
   });
   const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
   let inFlight = false;

@@ -61,6 +61,28 @@ const REST_METHODS = [
   'createScheduledEvent',
   'editScheduledEvent',
   'deleteScheduledEvent',
+  'listAutomodRules',
+  'getAutomodRule',
+  'createAutomodRule',
+  'editAutomodRule',
+  'deleteAutomodRule',
+  'putChannelPermission',
+  'deleteChannelPermission',
+  'patchGuildMember',
+  'listArchivedThreads',
+  'updateThread',
+  'createForumPost',
+  'createPollMessage',
+  'endPoll',
+  'getPollVoters',
+  'listChannelInvites',
+  'listGuildInvites',
+  'createInvite',
+  'deleteInvite',
+  'listChannelWebhooks',
+  'listGuildWebhooks',
+  'listGuildEmojis',
+  'listGuildStickers',
   'getGatewayBot',
 ] as const satisfies readonly (keyof DiscordRestPort)[];
 
@@ -71,7 +93,7 @@ const exhaustiveness: Record<MissingMethods, never> = {};
 describe('createFakeRest', () => {
   it('stubs exactly the methods of DiscordRestPort', () => {
     expect(exhaustiveness).toEqual({});
-    expect(REST_METHODS).toHaveLength(55);
+    expect(REST_METHODS).toHaveLength(77);
     expect(Object.keys(createFakeRest()).sort()).toEqual([...REST_METHODS].sort());
   });
 

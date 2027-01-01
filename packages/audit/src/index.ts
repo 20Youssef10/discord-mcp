@@ -2,7 +2,9 @@
  * Audit trail: who called which tool, on which guild, with what decision and outcome.
  * Records never contain message content, embeds, tokens or confirmation challenges.
  */
+import { createHash } from 'node:crypto';
 import type {
+  AuditEvent,
   AuditQueryFilter,
   AuditStore,
   Clock,
@@ -78,6 +80,38 @@ export function sanitizeMetadata(metadata: Record<string, unknown>): Record<stri
   return sanitizeValue(metadata, new WeakSet<object>()) as Record<string, unknown>;
 }
 
+/** Canonical JSON (sorted keys) so hashes are stable across platforms and property order. */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, item]) => item !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(',')}}`;
+}
+
+/** SHA-256 row hash binding the row content to the previous row's hash. */
+export function auditRowHash(
+  event: Omit<AuditEvent, 'prevHash' | 'rowHash'>,
+  prevHash: string | null,
+): string {
+  return createHash('sha256')
+    .update(canonicalJson({ ...event, prevHash }))
+    .digest('hex');
+}
+
+/** Verifies the hash chain over rows in insertion order; returns the first broken index or null. */
+export function verifyAuditChain(events: readonly AuditEvent[]): number | null {
+  let prev: string | null = null;
+  for (const [index, event] of events.entries()) {
+    if (!event.rowHash || (event.prevHash ?? null) !== prev) return index;
+    const { prevHash: _prev, rowHash: _hash, ...body } = event;
+    if (auditRowHash(body, prev) !== event.rowHash) return index;
+    prev = event.rowHash;
+  }
+  return null;
+}
+
 export interface AuditDeps {
   readonly store: AuditStore;
   readonly clock: Clock;
@@ -94,6 +128,7 @@ export class AuditService {
   private readonly logger: Logger;
   private readonly retentionDays: number;
   private readonly metrics?: MetricsRegistry;
+  private chain: Promise<void> = Promise.resolve();
 
   constructor(deps: AuditDeps) {
     this.store = deps.store;
@@ -106,29 +141,36 @@ export class AuditService {
 
   /** Appends one event. A failing audit write is logged, never surfaced to the caller. */
   async record(input: AuditRecordInput): Promise<void> {
-    try {
-      await this.store.append({
-        eventId: this.ids.newId(),
-        occurredAt: this.clock.nowIso(),
-        principalId: input.principalId,
-        toolName: input.toolName,
-        guildId: input.guildId,
-        resourceId: input.resourceId ?? null,
-        riskLevel: input.riskLevel,
-        decision: input.decision,
-        result: input.result,
-        discordStatus: input.discordStatus ?? null,
-        correlationId: input.correlationId,
-        metadata: sanitizeMetadata(input.metadata ?? {}),
-      });
-    } catch (error) {
-      this.metrics?.inc('audit_write_failures_total');
-      this.logger.error('audit write failed', {
-        tool: input.toolName,
-        correlation_id: input.correlationId,
-        error,
-      });
-    }
+    const event = {
+      eventId: this.ids.newId(),
+      occurredAt: this.clock.nowIso(),
+      principalId: input.principalId,
+      toolName: input.toolName,
+      guildId: input.guildId,
+      resourceId: input.resourceId ?? null,
+      riskLevel: input.riskLevel,
+      decision: input.decision,
+      result: input.result,
+      discordStatus: input.discordStatus ?? null,
+      correlationId: input.correlationId,
+      metadata: sanitizeMetadata(input.metadata ?? {}),
+    };
+    // Serialize appends in-process so concurrent calls cannot fork the hash chain.
+    this.chain = this.chain.then(async () => {
+      try {
+        const prevHash = (await this.store.lastHash()) ?? null;
+        const rowHash = auditRowHash(event, prevHash);
+        await this.store.append({ ...event, prevHash, rowHash });
+      } catch (error) {
+        this.metrics?.inc('audit_write_failures_total');
+        this.logger.error('audit write failed', {
+          tool: input.toolName,
+          correlation_id: input.correlationId,
+          error,
+        });
+      }
+    });
+    await this.chain;
   }
 
   query(filter: AuditQueryFilter): Promise<AuditEventLike[]> {

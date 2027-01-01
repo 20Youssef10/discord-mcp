@@ -16,6 +16,23 @@ import type { ChannelType } from '@discord-mcp/contracts';
 /** Discord epoch (2015-01-01) used to derive timestamps from snowflake ids. */
 export const DISCORD_EPOCH_MS = 1_420_070_400_000;
 
+/**
+ * Prompt-injection hygiene (opt-in via MCP_SANITIZE_UNTRUSTED_TEXT): strips zero-width and
+ * bidirectional override characters from Discord-authored text fields. IDs, snowflakes and hash
+ * inputs never pass through this function, so exact identifiers stay untouched.
+ */
+let sanitizeText = false;
+export function configureTextSanitizer(enabled: boolean): void {
+  sanitizeText = enabled;
+}
+const INVISIBLE_CHARS = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+export function untrustedText(value: string): string {
+  return sanitizeText ? value.replace(INVISIBLE_CHARS, '') : value;
+}
+export function untrustedTextOrNull(value: string | null | undefined): string | null {
+  return value === null || value === undefined ? null : untrustedText(value);
+}
+
 export function snowflakeToIso(id: string): string {
   if (!/^\d{1,20}$/.test(id)) return new Date(0).toISOString();
   return new Date(Number(BigInt(id) >> 22n) + DISCORD_EPOCH_MS).toISOString();
@@ -46,7 +63,11 @@ export function isThread(channel: DiscordChannel): boolean {
 }
 
 export function userRef(user: DiscordUser) {
-  return { id: user.id, username: user.username ?? '', display_name: user.global_name ?? null };
+  return {
+    id: user.id,
+    username: untrustedText(user.username ?? ''),
+    display_name: untrustedTextOrNull(user.global_name),
+  };
 }
 
 export function messageView(message: DiscordMessage, botUserId: string | null) {
@@ -56,7 +77,7 @@ export function messageView(message: DiscordMessage, botUserId: string | null) {
     channel_id: message.channel_id,
     ...(message.guild_id ? { guild_id: message.guild_id } : {}),
     author: message.author ? userRef(message.author) : null,
-    content: message.content ?? '',
+    content: untrustedText(message.content ?? ''),
     timestamp: message.timestamp,
     edited_timestamp: message.edited_timestamp ?? null,
     pinned: message.pinned ?? false,
@@ -70,11 +91,11 @@ export function messageView(message: DiscordMessage, botUserId: string | null) {
 export function channelSummary(channel: DiscordChannel) {
   return {
     id: channel.id,
-    name: channel.name ?? null,
+    name: untrustedTextOrNull(channel.name),
     type: channelTypeName(channel.type),
     parent_id: channel.parent_id ?? null,
     position: channel.position ?? 0,
-    ...(channel.topic ? { topic: channel.topic } : {}),
+    ...(channel.topic ? { topic: untrustedText(channel.topic) } : {}),
   };
 }
 
@@ -98,7 +119,7 @@ export function channelDetail(channel: DiscordChannel) {
 export function guildSummary(guild: DiscordPartialGuild | DiscordGuild) {
   return {
     id: guild.id,
-    name: guild.name ?? '',
+    name: untrustedText(guild.name ?? ''),
     ...(guild.approximate_member_count !== undefined
       ? { approximate_member_count: guild.approximate_member_count }
       : {}),
@@ -114,7 +135,7 @@ export function guildSummary(guild: DiscordPartialGuild | DiscordGuild) {
 export function guildDetail(guild: DiscordGuild) {
   return {
     ...guildSummary(guild),
-    description: guild.description ?? null,
+    description: untrustedTextOrNull(guild.description),
     ...(guild.owner_id ? { owner_id: guild.owner_id } : {}),
     features: guild.features ?? [],
     role_count: guild.roles?.length ?? 0,
@@ -129,9 +150,9 @@ export function guildDetail(guild: DiscordGuild) {
 export function memberView(member: DiscordMember) {
   return {
     user_id: member.user?.id ?? '',
-    username: member.user?.username ?? null,
-    display_name: member.user?.global_name ?? null,
-    nick: member.nick ?? null,
+    username: untrustedTextOrNull(member.user?.username),
+    display_name: untrustedTextOrNull(member.user?.global_name),
+    nick: untrustedTextOrNull(member.nick),
     is_bot: Boolean(member.user?.bot),
     joined_at: member.joined_at ?? null,
     roles: member.roles ?? [],
@@ -148,7 +169,7 @@ export function permissionNames(bitfield: string): string[] {
 export function roleView(role: DiscordRole, guildId: string) {
   return {
     id: role.id,
-    name: role.name ?? '',
+    name: untrustedText(role.name ?? ''),
     color: role.color ?? 0,
     position: role.position ?? 0,
     permissions: role.permissions ?? '0',
@@ -176,12 +197,12 @@ export function eventView(event: DiscordScheduledEvent) {
   return {
     id: event.id,
     guild_id: event.guild_id,
-    name: event.name ?? '',
-    description: event.description ?? null,
+    name: untrustedText(event.name ?? ''),
+    description: untrustedTextOrNull(event.description),
     status: EVENT_STATUS[event.status] ?? 'scheduled',
     entity_type: EVENT_ENTITY[event.entity_type] ?? 'stage',
     channel_id: event.channel_id ?? null,
-    location: event.entity_metadata?.location ?? null,
+    location: untrustedTextOrNull(event.entity_metadata?.location),
     scheduled_start_time: event.scheduled_start_time,
     scheduled_end_time: event.scheduled_end_time ?? null,
     ...(event.user_count !== undefined ? { user_count: event.user_count } : {}),
@@ -194,7 +215,7 @@ export function compactMessageView(message: DiscordMessage) {
   return {
     id: message.id,
     author_id: message.author?.id ?? null,
-    content: message.content ?? '',
+    content: untrustedText(message.content ?? ''),
     timestamp: message.timestamp,
   };
 }
@@ -202,7 +223,7 @@ export function compactMessageView(message: DiscordMessage) {
 export function compactChannelView(channel: DiscordChannel) {
   return {
     id: channel.id,
-    name: channel.name ?? null,
+    name: untrustedTextOrNull(channel.name),
     type: channelTypeName(channel.type),
   };
 }
@@ -210,8 +231,8 @@ export function compactChannelView(channel: DiscordChannel) {
 export function compactMemberView(member: DiscordMember) {
   return {
     user_id: member.user?.id ?? '',
-    username: member.user?.username ?? null,
-    nick: member.nick ?? null,
+    username: untrustedTextOrNull(member.user?.username),
+    nick: untrustedTextOrNull(member.nick),
     roles: member.roles ?? [],
   };
 }
@@ -219,7 +240,7 @@ export function compactMemberView(member: DiscordMember) {
 export function compactRoleView(role: DiscordRole) {
   return {
     id: role.id,
-    name: role.name ?? '',
+    name: untrustedText(role.name ?? ''),
     permissions: role.permissions ?? '0',
   };
 }
@@ -227,14 +248,14 @@ export function compactRoleView(role: DiscordRole) {
 export function compactEventView(event: DiscordScheduledEvent) {
   return {
     id: event.id,
-    name: event.name ?? '',
+    name: untrustedText(event.name ?? ''),
     status: EVENT_STATUS[event.status] ?? 'scheduled',
     scheduled_start_time: event.scheduled_start_time,
   };
 }
 
 export function compactGuildView(guild: DiscordPartialGuild | DiscordGuild) {
-  return { id: guild.id, name: guild.name ?? '' };
+  return { id: guild.id, name: untrustedText(guild.name ?? '') };
 }
 
 export function compactBanView(ban: {
@@ -242,7 +263,11 @@ export function compactBanView(ban: {
   username: string | null;
   reason: string | null;
 }) {
-  return { user_id: ban.user_id, username: ban.username, reason: ban.reason };
+  return {
+    user_id: ban.user_id,
+    username: untrustedTextOrNull(ban.username),
+    reason: untrustedTextOrNull(ban.reason),
+  };
 }
 
 export function changeView(change: DiscordAuditLogChange) {

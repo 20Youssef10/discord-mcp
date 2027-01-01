@@ -52,10 +52,10 @@ describe('scope-filtered tools/list', () => {
     expect(h.executor.listable(READ_ONLY, PROFILE_RANK, [])).toEqual([]);
   });
 
-  it('shows the 22 default read_only tools to a wildcard local principal (regression)', async () => {
+  it('shows the 27 default read_only tools to a wildcard local principal (regression)', async () => {
     const local: Principal = { id: 'local', kind: 'local', scopes: ['*'] };
     const { names } = await listThroughServer(local);
-    expect(names).toHaveLength(22);
+    expect(names).toHaveLength(27);
     expect(names).toEqual([...names].sort());
     expect(names).toContain('discord_get_guild');
     expect(names).toContain('discord_get_guild_overview');
@@ -74,10 +74,13 @@ describe('scope-filtered tools/list', () => {
       'discord_get_guild_metrics',
       'discord_get_guild_overview',
       'discord_list_active_threads',
+      'discord_list_archived_threads',
       'discord_list_channels',
+      'discord_list_emojis',
       'discord_list_guilds',
       'discord_list_scheduled_event_users',
       'discord_list_scheduled_events',
+      'discord_list_stickers',
     ]);
   });
 

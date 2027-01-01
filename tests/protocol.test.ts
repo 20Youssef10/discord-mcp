@@ -88,7 +88,7 @@ describe('MCP protocol 2026-07-28', () => {
     }
   });
 
-  it('serves tools/list with cached metadata and 22 read-only tools', async () => {
+  it('serves tools/list with cached metadata and 27 read-only tools', async () => {
     app = build();
     try {
       const response = await post(app, 'tools/list');
@@ -98,7 +98,7 @@ describe('MCP protocol 2026-07-28', () => {
       const result = body.result ?? {};
       expect(result.ttlMs).toBeTypeOf('number');
       expect(result.cacheScope).toBeTypeOf('string');
-      expect(result.tools).toHaveLength(22);
+      expect(result.tools).toHaveLength(27);
     } finally {
       await app.close();
     }

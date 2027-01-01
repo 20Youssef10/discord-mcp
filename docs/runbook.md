@@ -11,6 +11,8 @@
 | Docker Compose | `docker compose up -d` | HTTP server + optional Gateway worker over one shared SQLite volume (see `docker-compose.yml`) |
 | Policy CLI | `node scripts/policy-cli.mjs <db.sqlite> <command>` | inspect or update stored `guild_config` and `principal_policy` rows without SQL |
 | Init wizard | `npx -y @shinzero/discord-mcp init` | validate the bot token, pick guilds and write `.env` plus client configs |
+| Approval CLI | `node scripts/approval-cli.mjs <db.sqlite> <command>` | list/approve/reject queued destructive actions (`CONFIRMATION_MODE=queue`) |
+| Audit CLI | `node scripts/audit-verify.mjs <db.sqlite>` / `audit-export.mjs` | verify the audit hash chain; export rows as JSONL/CSV |
 
 Run exactly one scheduler per storage file: either `HTTP_RUN_JOBS=true` in one HTTP process, or the one-shot command on a timer, or the Gateway worker. The claim query is transactional, so an overlap cannot post an announcement twice, but there is no reason to invite the contention.
 
@@ -100,3 +102,6 @@ Edit the tokens file and restart the HTTP process. Tokens are compared in consta
 | Event reminder vanished | The bound scheduled event was cancelled, completed or deleted | Recreate the reminder with `discord_schedule_announcement` (`event_id` + `offset_minutes`) |
 | `AUTOMATION_ALERT_WEBHOOK_URL` refused at startup | Non-HTTPS URL, embedded credentials, loopback/private IP, or missing/short secret | Use a public HTTPS endpoint and set `AUTOMATION_ALERT_WEBHOOK_SECRET` to 16+ characters |
 | `npm run openapi:check` fails | A REST path/verb no longer exists in Discord's v10 OpenAPI spec | Update `packages/discord-rest` and refresh `docs/discord-openapi-routes.json` from the official spec |
+| `QUOTA_EXCEEDED` from a tool | The caller hit `MCP_QUOTA_WRITES_PER_MINUTE`, `_DESTRUCTIVE_PER_HOUR` or `_MESSAGES_PER_MINUTE` | Wait for the window to reset (see `reset_at`) or raise the quota env |
+| Destructive call returns `CONFIRMATION_QUEUED` | `CONFIRMATION_MODE=queue` routes destructive actions through operator approval | Approve via `POST /admin/approvals/<id>/approve` or `scripts/approval-cli.mjs <db> approve <id>`; the caller then replays with the approval id |
+| `audit-verify.mjs` reports a broken chain | Rows were edited or deleted (retention deletion truncates the chain by design) | Restore from backup or export with `audit-export.mjs` and investigate the first broken row |

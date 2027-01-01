@@ -3,7 +3,7 @@
   "name": "io.github.20youssef10/discord-mcp",
   "title": "Discord MCP",
   "description": "Discord MCP server with 60 typed tools, policy gates, dry-run previews and scheduled announcements.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "repository": {
     "url": "https://github.com/20Youssef10/discord-mcp",
     "source": "github"
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@shinzero/discord-mcp",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "transport": {
         "type": "stdio"
       },

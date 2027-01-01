@@ -40,7 +40,7 @@ import type {
 import { parsePermissionBits } from '@discord-mcp/contracts';
 
 export const DISCORD_API_BASE_URL = 'https://discord.com/api/v10';
-export const CLIENT_VERSION = '0.3.0';
+export const CLIENT_VERSION = '0.4.0';
 /** Discord requires `DiscordBot (url, version)`; the URL identifies the project. */
 export const USER_AGENT = `DiscordBot (https://github.com/20Youssef10/discord-mcp, ${CLIENT_VERSION})`;
 
@@ -925,6 +925,226 @@ export class DiscordRestClient implements DiscordRestPort {
       'DELETE',
       `/channels/${channelId}/messages/${messageId}/reactions/${encodeEmoji(emoji)}/@me`,
     );
+  }
+
+  // ---- AutoMod -----------------------------------------------------------------------------
+
+  listAutomodRules(guildId: string): Promise<Record<string, unknown>[]> {
+    return this.request<Record<string, unknown>[]>(
+      'GET',
+      `/guilds/${guildId}/auto-moderation/rules`,
+    );
+  }
+
+  getAutomodRule(guildId: string, ruleId: string): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      'GET',
+      `/guilds/${guildId}/auto-moderation/rules/${ruleId}`,
+    );
+  }
+
+  createAutomodRule(
+    guildId: string,
+    body: Record<string, unknown>,
+    reason?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      'POST',
+      `/guilds/${guildId}/auto-moderation/rules`,
+      { body, reason, invalidate: [`automod:${guildId}`] },
+    );
+  }
+
+  editAutomodRule(
+    guildId: string,
+    ruleId: string,
+    body: Record<string, unknown>,
+    reason?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      'PATCH',
+      `/guilds/${guildId}/auto-moderation/rules/${ruleId}`,
+      { body, reason, invalidate: [`automod:${guildId}`] },
+    );
+  }
+
+  async deleteAutomodRule(guildId: string, ruleId: string, reason?: string): Promise<void> {
+    await this.request<undefined>('DELETE', `/guilds/${guildId}/auto-moderation/rules/${ruleId}`, {
+      reason,
+      invalidate: [`automod:${guildId}`],
+    });
+  }
+
+  // ---- Phase 3 community & safety ---------------------------------------------------------
+
+  async putChannelPermission(
+    channelId: string,
+    targetId: string,
+    body: { type: 0 | 1; allow?: string; deny?: string },
+    reason?: string,
+  ): Promise<void> {
+    await this.request<undefined>('PUT', `/channels/${channelId}/permissions/${targetId}`, {
+      body,
+      reason,
+      invalidate: [`cperm:${channelId}:`],
+    });
+  }
+
+  async deleteChannelPermission(
+    channelId: string,
+    targetId: string,
+    reason?: string,
+  ): Promise<void> {
+    await this.request<undefined>('DELETE', `/channels/${channelId}/permissions/${targetId}`, {
+      reason,
+      invalidate: [`cperm:${channelId}:`],
+    });
+  }
+
+  async patchGuildMember(
+    guildId: string,
+    userId: string,
+    body: { nick?: string | null; mute?: boolean; deaf?: boolean; channel_id?: string | null },
+    reason?: string,
+  ): Promise<void> {
+    await this.request<undefined>('PATCH', `/guilds/${guildId}/members/${userId}`, {
+      body,
+      reason,
+      invalidate: [`gperm:${guildId}:${userId}`],
+    });
+  }
+
+  listArchivedThreads(
+    channelId: string,
+    kind: 'public' | 'private',
+    params: { limit?: number; before?: string } = {},
+  ): Promise<{ threads: DiscordChannel[]; has_more: boolean }> {
+    const path =
+      kind === 'private'
+        ? `/channels/${channelId}/threads/archived/private`
+        : `/channels/${channelId}/threads/archived/public`;
+    return this.request<{ threads: DiscordChannel[]; has_more: boolean }>('GET', path, {
+      query: { limit: params.limit, before: params.before },
+    }).then((body) => ({ threads: body.threads ?? [], has_more: Boolean(body.has_more) }));
+  }
+
+  updateThread(
+    channelId: string,
+    body: {
+      name?: string;
+      archived?: boolean;
+      locked?: boolean;
+      auto_archive_duration?: 60 | 1440 | 4320 | 10080;
+      rate_limit_per_user?: number | null;
+    },
+  ): Promise<DiscordChannel> {
+    return this.request<DiscordChannel>('PATCH', `/channels/${channelId}`, { body });
+  }
+
+  createForumPost(
+    channelId: string,
+    body: {
+      thread_name: string;
+      content?: string;
+      embeds?: EmbedInput[];
+      applied_tags?: string[];
+      auto_archive_duration?: 60 | 1440 | 4320 | 10080;
+    },
+  ): Promise<DiscordChannel> {
+    return this.request<DiscordChannel>('POST', `/channels/${channelId}/threads`, {
+      body: {
+        name: body.thread_name,
+        auto_archive_duration: body.auto_archive_duration ?? 1440,
+        ...(body.applied_tags ? { applied_tags: body.applied_tags } : {}),
+        message: {
+          ...(body.content ? { content: body.content } : {}),
+          ...(body.embeds ? { embeds: body.embeds } : {}),
+        },
+      },
+    });
+  }
+
+  createPollMessage(
+    channelId: string,
+    body: {
+      question: string;
+      answers: string[];
+      duration_hours: number;
+      allow_multiselect?: boolean;
+    },
+  ): Promise<DiscordMessage> {
+    return this.request<DiscordMessage>('POST', `/channels/${channelId}/messages`, {
+      body: {
+        poll: {
+          question: { text: body.question },
+          answers: body.answers.map((text) => ({ poll_media: { text } })),
+          duration_hours: body.duration_hours,
+          allow_multiselect: body.allow_multiselect ?? false,
+          layout_type: 1,
+        },
+      },
+    });
+  }
+
+  async endPoll(channelId: string, messageId: string): Promise<void> {
+    await this.request<undefined>('POST', `/channels/${channelId}/polls/${messageId}/expire`);
+  }
+
+  getPollVoters(
+    channelId: string,
+    messageId: string,
+    answerId: number,
+    params: { limit?: number; after?: string } = {},
+  ): Promise<{ users: DiscordUser[]; has_more: boolean }> {
+    return this.request<{ users: DiscordUser[]; has_more: boolean }>(
+      'GET',
+      `/channels/${channelId}/polls/${messageId}/answers/${answerId}`,
+      { query: { limit: params.limit, after: params.after } },
+    ).then((body) => ({ users: body.users ?? [], has_more: Boolean(body.has_more) }));
+  }
+
+  listChannelInvites(channelId: string): Promise<Record<string, unknown>[]> {
+    return this.request<Record<string, unknown>[]>('GET', `/channels/${channelId}/invites`);
+  }
+
+  listGuildInvites(guildId: string): Promise<Record<string, unknown>[]> {
+    return this.request<Record<string, unknown>[]>('GET', `/guilds/${guildId}/invites`);
+  }
+
+  createInvite(
+    channelId: string,
+    body: { max_age_seconds?: number; max_uses?: number; temporary?: boolean; unique?: boolean },
+    reason?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>('POST', `/channels/${channelId}/invites`, {
+      body: {
+        ...(body.max_age_seconds !== undefined ? { max_age: body.max_age_seconds } : {}),
+        ...(body.max_uses !== undefined ? { max_uses: body.max_uses } : {}),
+        ...(body.temporary !== undefined ? { temporary: body.temporary } : {}),
+        ...(body.unique !== undefined ? { unique: body.unique } : {}),
+      },
+      reason,
+    });
+  }
+
+  async deleteInvite(code: string, reason?: string): Promise<void> {
+    await this.request<undefined>('DELETE', `/invites/${encodeURIComponent(code)}`, { reason });
+  }
+
+  listChannelWebhooks(channelId: string): Promise<Record<string, unknown>[]> {
+    return this.request<Record<string, unknown>[]>('GET', `/channels/${channelId}/webhooks`);
+  }
+
+  listGuildWebhooks(guildId: string): Promise<Record<string, unknown>[]> {
+    return this.request<Record<string, unknown>[]>('GET', `/guilds/${guildId}/webhooks`);
+  }
+
+  listGuildEmojis(guildId: string): Promise<Record<string, unknown>[]> {
+    return this.request<Record<string, unknown>[]>('GET', `/guilds/${guildId}/emojis`);
+  }
+
+  listGuildStickers(guildId: string): Promise<Record<string, unknown>[]> {
+    return this.request<Record<string, unknown>[]>('GET', `/guilds/${guildId}/stickers`);
   }
 
   getGatewayBot(): Promise<GatewayBotInfo> {

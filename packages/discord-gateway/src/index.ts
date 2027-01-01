@@ -58,6 +58,8 @@ export interface GatewayDeps {
   readonly logger: Logger;
   readonly clock?: Clock;
   readonly socketFactory?: GatewaySocketFactory;
+  /** Optional shard identity for multi-worker Gateway deployments. */
+  readonly shard?: { readonly id: number; readonly count: number };
 }
 
 interface Payload {
@@ -79,6 +81,7 @@ export class GatewayClient {
   private readonly analytics: AnalyticsService;
   private readonly logger: Logger;
   private readonly socketFactory: GatewaySocketFactory;
+  private readonly shard?: { readonly id: number; readonly count: number };
   private socket: GatewaySocket | null = null;
   private seq: number | null = null;
   private sessionId: string | null = null;
@@ -95,6 +98,7 @@ export class GatewayClient {
     this.analytics = deps.analytics;
     this.logger = deps.logger;
     this.socketFactory = deps.socketFactory ?? defaultSocketFactory;
+    this.shard = deps.shard;
   }
 
   get connected(): boolean {
@@ -227,6 +231,7 @@ export class GatewayClient {
           d: {
             token: this.token,
             intents: this.intents,
+            ...(this.shard ? { shard: [this.shard.id, this.shard.count] } : {}),
             properties: { os: process.platform, browser: 'discord-mcp', device: 'discord-mcp' },
           },
         }),

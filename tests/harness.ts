@@ -142,6 +142,7 @@ export interface HarnessOptions {
     readonly guildMembers?: boolean;
     readonly moderation?: boolean;
     readonly directMessages?: boolean;
+    readonly webhooks?: boolean;
   };
 }
 
@@ -155,6 +156,7 @@ export function harness(options: HarnessOptions = {}) {
     guildMembers: options.flags?.guildMembers ?? false,
     moderation: options.moderation ?? options.flags?.moderation ?? false,
     directMessages: options.flags?.directMessages ?? false,
+    webhooks: options.flags?.webhooks ?? false,
   };
   const policy = new PolicyEngine({
     config: {

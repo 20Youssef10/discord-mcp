@@ -5,6 +5,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type {
+  ActionQuotaStore,
   AnalyticsPoint,
   AnalyticsPointInput,
   AnalyticsStore,
@@ -107,6 +108,22 @@ ALTER TABLE automation_job ADD COLUMN event_binding TEXT;
 ALTER TABLE automation_job ADD COLUMN run_count INTEGER NOT NULL DEFAULT 0;
 `,
     },
+    {
+      id: 3,
+      name: 'per-principal action quotas and audit hash chain',
+      sql: `
+CREATE TABLE IF NOT EXISTS quota_window (
+  principal_id TEXT NOT NULL,
+  action_group TEXT NOT NULL,
+  window_start TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  PRIMARY KEY (principal_id, action_group)
+);
+ALTER TABLE audit_event ADD COLUMN prev_hash TEXT;
+ALTER TABLE audit_event ADD COLUMN row_hash TEXT;
+CREATE INDEX IF NOT EXISTS audit_event_chain ON audit_event (occurred_at, event_id);
+`,
+    },
   ];
 
 // ---------------------------------------------------------------------------
@@ -158,6 +175,12 @@ function auditFromRow(row: Row): AuditEvent {
     discordStatus: (row.discord_status as number | null) ?? null,
     correlationId: str(row.correlation_id),
     metadata: JSON.parse(str(row.metadata)) as Record<string, unknown>,
+    ...(row.prev_hash !== undefined && row.prev_hash !== null
+      ? { prevHash: String(row.prev_hash) }
+      : {}),
+    ...(row.row_hash !== undefined && row.row_hash !== null
+      ? { rowHash: String(row.row_hash) }
+      : {}),
   };
 }
 
@@ -239,6 +262,26 @@ class MemoryStorage implements StoragePort {
   private jobs = new Map<string, AutomationJob>();
   private jobsByKey = new Map<string, string>();
   private approvalRows = new Map<string, ApprovalRequest>();
+  private quotaWindows = new Map<string, { startMs: number; count: number }>();
+
+  readonly quotas: ActionQuotaStore = {
+    consume: async (check) => {
+      const nowMs = Date.parse(check.nowIso);
+      const key = `${check.principalId}|${check.actionGroup}`;
+      const existing = this.quotaWindows.get(key);
+      const startMs =
+        existing && nowMs - existing.startMs < check.windowSeconds * 1000
+          ? existing.startMs
+          : nowMs;
+      const count = startMs === existing?.startMs ? existing.count : 0;
+      const resetAt = new Date(startMs + check.windowSeconds * 1000).toISOString();
+      if (count >= check.limit) {
+        return { allowed: false, remaining: 0, resetAt };
+      }
+      this.quotaWindows.set(key, { startMs, count: count + 1 });
+      return { allowed: true, remaining: check.limit - count - 1, resetAt };
+    },
+  };
 
   readonly guildConfig: GuildConfigStore = {
     get: async (guildId) => structuredClone(this.guilds.get(guildId) ?? null),
@@ -283,6 +326,8 @@ class MemoryStorage implements StoragePort {
           )
           .slice(0, filter.limit),
       ),
+    lastHash: async () => this.auditEvents[this.auditEvents.length - 1]?.rowHash ?? null,
+    all: async () => structuredClone(this.auditEvents),
     purgeBefore: async (cutoffIso) => {
       const before = this.auditEvents.length;
       this.auditEvents = this.auditEvents.filter((event) => event.occurredAt >= cutoffIso);
@@ -440,6 +485,12 @@ class MemoryStorage implements StoragePort {
       }
     },
     get: async (approvalId) => structuredClone(this.approvalRows.get(approvalId) ?? null),
+    list: async (status) =>
+      structuredClone(
+        [...this.approvalRows.values()]
+          .filter((approval) => !status || approval.status === status)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      ),
     setStatus: async (approvalId, status) => {
       const approval = this.approvalRows.get(approvalId);
       if (!approval || approval.status !== 'pending') return false;
@@ -448,8 +499,14 @@ class MemoryStorage implements StoragePort {
     },
     consume: async (approvalId, nowIso) => {
       const approval = this.approvalRows.get(approvalId);
-      if (!approval || approval.status !== 'pending' || approval.expiresAt <= nowIso) return false;
-      this.approvalRows.set(approvalId, { ...approval, status: 'approved' });
+      if (
+        !approval ||
+        (approval.status !== 'pending' && approval.status !== 'approved') ||
+        approval.expiresAt <= nowIso
+      ) {
+        return false;
+      }
+      this.approvalRows.set(approvalId, { ...approval, status: 'consumed' });
       return true;
     },
     purgeExpired: async (nowIso) => {
@@ -615,8 +672,8 @@ class SqliteStorage implements StoragePort {
     append: async (event) => {
       this.run(
         `INSERT INTO audit_event (event_id, occurred_at, principal_id, tool_name, guild_id, resource_id, risk_level,
-           decision, result, discord_status, correlation_id, metadata)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           decision, result, discord_status, correlation_id, metadata, prev_hash, row_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         event.eventId,
         event.occurredAt,
         event.principalId,
@@ -629,6 +686,8 @@ class SqliteStorage implements StoragePort {
         event.discordStatus,
         event.correlationId,
         JSON.stringify(event.metadata),
+        event.prevHash ?? null,
+        event.rowHash ?? null,
       );
     },
     query: async (filter: AuditQueryFilter) => {
@@ -657,6 +716,13 @@ class SqliteStorage implements StoragePort {
         ...params,
       ).map(auditFromRow);
     },
+    lastHash: async () => {
+      const row = this.row(
+        'SELECT row_hash FROM audit_event WHERE row_hash IS NOT NULL ORDER BY rowid DESC LIMIT 1',
+      );
+      return row ? String(row.row_hash) : null;
+    },
+    all: async () => this.rows('SELECT * FROM audit_event ORDER BY rowid ASC').map(auditFromRow),
     purgeBefore: async (cutoffIso) =>
       this.run('DELETE FROM audit_event WHERE occurred_at < ?', cutoffIso),
   };
@@ -879,6 +945,15 @@ class SqliteStorage implements StoragePort {
       const row = this.row('SELECT * FROM approval_request WHERE approval_id = ?', approvalId);
       return row ? approvalFromRow(row) : null;
     },
+    list: async (status) => {
+      const rows = status
+        ? this.rows(
+            'SELECT * FROM approval_request WHERE status = ? ORDER BY created_at DESC',
+            status,
+          )
+        : this.rows('SELECT * FROM approval_request ORDER BY created_at DESC');
+      return rows.map(approvalFromRow);
+    },
     setStatus: async (approvalId, status) =>
       this.run(
         "UPDATE approval_request SET status = ? WHERE approval_id = ? AND status = 'pending'",
@@ -887,12 +962,58 @@ class SqliteStorage implements StoragePort {
       ) > 0,
     consume: async (approvalId, nowIso) =>
       this.run(
-        "UPDATE approval_request SET status = 'approved' WHERE approval_id = ? AND status = 'pending' AND expires_at > ?",
+        "UPDATE approval_request SET status = 'consumed' WHERE approval_id = ? AND status IN ('pending', 'approved') AND expires_at > ?",
         approvalId,
         nowIso,
       ) > 0,
     purgeExpired: async (nowIso) =>
       this.run('DELETE FROM approval_request WHERE expires_at < ?', nowIso),
+  };
+
+  readonly quotas: ActionQuotaStore = {
+    consume: async (check) => {
+      const nowMs = Date.parse(check.nowIso);
+      const resetAtOf = (startMs: number) =>
+        new Date(startMs + check.windowSeconds * 1000).toISOString();
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        const row = this.row(
+          'SELECT window_start, count FROM quota_window WHERE principal_id = ? AND action_group = ?',
+          check.principalId,
+          check.actionGroup,
+        );
+        let startMs = row ? Date.parse(String(row.window_start)) : nowMs;
+        let count = row ? Number(row.count) : 0;
+        if (!row || nowMs - startMs >= check.windowSeconds * 1000) {
+          startMs = nowMs;
+          count = 0;
+        }
+        const resetAt = resetAtOf(startMs);
+        if (count >= check.limit) {
+          this.db.exec('COMMIT');
+          return { allowed: false, remaining: 0, resetAt };
+        }
+        this.run(
+          `INSERT INTO quota_window (principal_id, action_group, window_start, count)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(principal_id, action_group)
+           DO UPDATE SET window_start = excluded.window_start, count = excluded.count`,
+          check.principalId,
+          check.actionGroup,
+          new Date(startMs).toISOString(),
+          count + 1,
+        );
+        this.db.exec('COMMIT');
+        return { allowed: true, remaining: check.limit - count - 1, resetAt };
+      } catch (error) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch {
+          // Transaction may already be closed; surface the original error.
+        }
+        throw error;
+      }
+    },
   };
 
   async close(): Promise<void> {
@@ -910,6 +1031,8 @@ export async function createSqliteStorage(path: string): Promise<StoragePort> {
   applyMigrations(db);
   return new SqliteStorage(db);
 }
+
+export { PostgresStorage, createPostgresStorage } from './postgres.ts';
 
 /** Applies pending migrations only; used by `npm run storage:migrate`. */
 export async function migrateSqlite(path: string): Promise<string[]> {
