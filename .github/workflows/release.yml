@@ -12,10 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write # GitHub OIDC for npm trusted publishing and the MCP Registry
-    env:
-      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      id-token: write # GitHub OIDC for the MCP Registry publisher
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -41,14 +38,15 @@ jobs:
               throw new Error('tag/package.json/server.json version or mcpName mismatch');
             }
           " "$TAG"
-      - name: Publish to npm using NPM_TOKEN secret
-        if: env.HAS_NPM_TOKEN == 'true'
-        run: npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ env.NPM_TOKEN }}
-      - name: Publish to npm using OIDC trusted publishing
-        if: env.HAS_NPM_TOKEN != 'true'
-        run: npm publish --access public
+      - name: Publish to npm (idempotent)
+        run: |
+          PKG="$(node -p "require('./package.json').name")"
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          if npm view "$PKG@$VERSION" version >/dev/null 2>&1; then
+            echo "$PKG@$VERSION is already published; skipping npm publish"
+          else
+            npm publish --access public
+          fi
       - name: Install mcp-publisher
         run: |
           mkdir -p /tmp/opencode
