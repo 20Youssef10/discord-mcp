@@ -5,7 +5,7 @@ import { createMemoryStorage, createSqliteStorage } from '@discord-mcp/storage';
 import { DiscordRestClient } from '@discord-mcp/discord-rest';
 import { AuditService } from '@discord-mcp/audit';
 import { AnalyticsService } from '@discord-mcp/analytics';
-import { AutomationService } from '@discord-mcp/automation';
+import { AlertWebhook, AutomationService } from '@discord-mcp/automation';
 import { ConfirmationService, PolicyEngine } from '@discord-mcp/policy';
 import {
   ALL_HANDLERS,
@@ -104,6 +104,9 @@ export async function createContainer(
     logger,
     maxScheduleAheadHours: config.automation.maxScheduleAheadHours,
   });
+  const alerts = config.alertWebhook
+    ? new AlertWebhook({ ...config.alertWebhook, clock, logger })
+    : undefined;
   const confirmations = new ConfirmationService({
     approvals: storage.approvals,
     clock,
@@ -123,6 +126,7 @@ export async function createContainer(
     logger,
     flags,
     storage,
+    alerts,
   });
   const runner = new AutomationRunner({
     automation,
@@ -132,6 +136,7 @@ export async function createContainer(
     audit,
     logger,
     clock,
+    alerts,
   });
   const snapshots = new DailySnapshots({ rest, analytics, logger, clock });
   const resources = new ResourceReader({

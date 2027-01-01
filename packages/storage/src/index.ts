@@ -98,6 +98,15 @@ CREATE TABLE IF NOT EXISTS approval_request (
 );
 `,
     },
+    {
+      id: 2,
+      name: 'recurring and event-linked announcements',
+      sql: `
+ALTER TABLE automation_job ADD COLUMN recurrence TEXT;
+ALTER TABLE automation_job ADD COLUMN event_binding TEXT;
+ALTER TABLE automation_job ADD COLUMN run_count INTEGER NOT NULL DEFAULT 0;
+`,
+    },
   ];
 
 // ---------------------------------------------------------------------------
@@ -165,7 +174,14 @@ function jobFromRow(row: Row): AutomationJob {
     payload: JSON.parse(str(row.payload)) as AutomationJob['payload'],
     idempotencyKey: str(row.idempotency_key),
     attemptCount: Number(row.attempt_count ?? 0),
+    runCount: Number(row.run_count ?? 0),
     lastErrorCode: strOrNull(row.last_error_code),
+    ...(row.recurrence
+      ? { recurrence: JSON.parse(str(row.recurrence)) as AutomationJob['recurrence'] }
+      : {}),
+    ...(row.event_binding
+      ? { eventBinding: JSON.parse(str(row.event_binding)) as AutomationJob['eventBinding'] }
+      : {}),
     createdAt: str(row.created_at),
     updatedAt: str(row.updated_at),
   };
@@ -725,8 +741,9 @@ class SqliteStorage implements StoragePort {
     insert: async (job) => {
       const changes = this.run(
         `INSERT INTO automation_job (job_id, guild_id, channel_id, created_by, created_by_kind, created_by_scopes, run_at,
-           status, payload, idempotency_key, attempt_count, last_error_code, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           status, payload, idempotency_key, attempt_count, last_error_code, recurrence, event_binding, run_count,
+           created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(guild_id, idempotency_key) DO NOTHING`,
         job.jobId,
         job.guildId,
@@ -740,6 +757,9 @@ class SqliteStorage implements StoragePort {
         job.idempotencyKey,
         job.attemptCount,
         job.lastErrorCode,
+        job.recurrence ? JSON.stringify(job.recurrence) : null,
+        job.eventBinding ? JSON.stringify(job.eventBinding) : null,
+        job.runCount,
         job.createdAt,
         job.updatedAt,
       );
@@ -772,30 +792,31 @@ class SqliteStorage implements StoragePort {
       ).map(jobFromRow);
     },
     update: async (job, options) => {
-      if (options?.ifStatus) {
-        const changes = this.run(
-          `UPDATE automation_job SET status = ?, run_at = ?, attempt_count = ?, last_error_code = ?, updated_at = ?
-           WHERE job_id = ? AND status = ?`,
-          job.status,
-          job.runAt,
-          job.attemptCount,
-          job.lastErrorCode,
-          job.updatedAt,
-          job.jobId,
-          options.ifStatus,
-        );
-        return changes > 0;
-      }
-      const changes = this.run(
-        `UPDATE automation_job SET status = ?, run_at = ?, attempt_count = ?, last_error_code = ?, updated_at = ?
-         WHERE job_id = ?`,
+      const params = [
         job.status,
         job.runAt,
         job.attemptCount,
         job.lastErrorCode,
+        job.recurrence ? JSON.stringify(job.recurrence) : null,
+        job.eventBinding ? JSON.stringify(job.eventBinding) : null,
+        job.runCount,
         job.updatedAt,
         job.jobId,
-      );
+      ];
+      const changes = options?.ifStatus
+        ? this.run(
+            `UPDATE automation_job SET status = ?, run_at = ?, attempt_count = ?, last_error_code = ?,
+               recurrence = ?, event_binding = ?, run_count = ?, updated_at = ?
+             WHERE job_id = ? AND status = ?`,
+            ...params,
+            options.ifStatus,
+          )
+        : this.run(
+            `UPDATE automation_job SET status = ?, run_at = ?, attempt_count = ?, last_error_code = ?,
+               recurrence = ?, event_binding = ?, run_count = ?, updated_at = ?
+             WHERE job_id = ?`,
+            ...params,
+          );
       return changes > 0;
     },
     claimDue: async (nowIso, limit) => {

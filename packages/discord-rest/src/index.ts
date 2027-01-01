@@ -40,7 +40,7 @@ import type {
 import { parsePermissionBits } from '@discord-mcp/contracts';
 
 export const DISCORD_API_BASE_URL = 'https://discord.com/api/v10';
-export const CLIENT_VERSION = '0.2.0';
+export const CLIENT_VERSION = '0.3.0';
 /** Discord requires `DiscordBot (url, version)`; the URL identifies the project. */
 export const USER_AGENT = `DiscordBot (https://github.com/20Youssef10/discord-mcp, ${CLIENT_VERSION})`;
 
@@ -633,6 +633,20 @@ export class DiscordRestClient implements DiscordRestPort {
     ).then((body) => ({ threads: body.threads ?? [], members: body.members ?? [] }));
   }
 
+  /** Users who reacted with one emoji on a message. */
+  listMessageReactions(
+    channelId: string,
+    messageId: string,
+    emoji: string,
+    params: { limit?: number; after?: string } = {},
+  ): Promise<DiscordUser[]> {
+    return this.request<DiscordUser[]>(
+      'GET',
+      `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}`,
+      { query: { limit: params.limit, after: params.after } },
+    );
+  }
+
   /** Local rate-limiter snapshot; makes no Discord call. */
   getRateLimitHealth(): Promise<RateLimitHealth> {
     return Promise.resolve(this.limiter.snapshot());
@@ -771,6 +785,13 @@ export class DiscordRestClient implements DiscordRestPort {
     });
   }
 
+  getScheduledEvent(guildId: string, eventId: string): Promise<DiscordScheduledEvent> {
+    return this.request<DiscordScheduledEvent>(
+      'GET',
+      `/guilds/${guildId}/scheduled-events/${eventId}`,
+    );
+  }
+
   createScheduledEvent(
     guildId: string,
     body: CreateScheduledEventBody,
@@ -796,6 +817,30 @@ export class DiscordRestClient implements DiscordRestPort {
 
   async deleteScheduledEvent(guildId: string, eventId: string): Promise<void> {
     await this.request<undefined>('DELETE', `/guilds/${guildId}/scheduled-events/${eventId}`);
+  }
+
+  listScheduledEventUsers(
+    guildId: string,
+    eventId: string,
+    params: { limit?: number; after?: string; withMember?: boolean } = {},
+  ): Promise<
+    {
+      user: DiscordUser;
+      member?: { nick?: string | null; roles?: string[]; joined_at?: string | null };
+    }[]
+  > {
+    return this.request<
+      {
+        user: DiscordUser;
+        member?: { nick?: string | null; roles?: string[]; joined_at?: string | null };
+      }[]
+    >('GET', `/guilds/${guildId}/scheduled-events/${eventId}/users`, {
+      query: {
+        limit: params.limit,
+        after: params.after,
+        with_member: params.withMember === true ? true : undefined,
+      },
+    });
   }
 
   // ---- account-level and completion -------------------------------------------------

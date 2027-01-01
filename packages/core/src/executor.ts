@@ -24,7 +24,7 @@ import type { ConfirmationService, PolicyEngine } from '@discord-mcp/policy';
 import { hasScope, stableStringify } from '@discord-mcp/policy';
 import type { AuditService } from '@discord-mcp/audit';
 import type { AnalyticsService } from '@discord-mcp/analytics';
-import type { AutomationService } from '@discord-mcp/automation';
+import type { AlertWebhook, AutomationService } from '@discord-mcp/automation';
 import { runPermissionPreflight } from './permission-preflight.ts';
 import { challengeDetail } from './challenge.ts';
 
@@ -87,6 +87,8 @@ export interface ExecutorDeps {
   readonly logger: Logger;
   readonly flags: Readonly<Record<FeatureFlag, boolean>>;
   readonly storage: StoragePort;
+  /** Optional HMAC-signed webhook for destructive actions. */
+  readonly alerts?: AlertWebhook;
 }
 
 /** Tools addressed by channel only: the guild is learned from the channel before the policy runs. */
@@ -101,6 +103,9 @@ const CHANNEL_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'discord_delete_channel',
   'discord_list_messages',
   'discord_get_message',
+  'discord_get_message_context',
+  'discord_search_channel_history',
+  'discord_list_reactions',
   'discord_list_pinned_messages',
   'discord_unpin_message',
   'discord_send_message',
@@ -170,6 +175,7 @@ export class ToolExecutor {
   private readonly logger: Logger;
   private readonly flags: Readonly<Record<FeatureFlag, boolean>>;
   private readonly storage: StoragePort;
+  private readonly alerts?: AlertWebhook;
   private botUserId: string | null = null;
 
   constructor(deps: ExecutorDeps) {
@@ -185,6 +191,7 @@ export class ToolExecutor {
     this.logger = deps.logger;
     this.flags = deps.flags;
     this.storage = deps.storage;
+    this.alerts = deps.alerts;
   }
 
   /** Every registered spec, in catalog (alphabetical) order. */
@@ -497,6 +504,16 @@ export class ToolExecutor {
           'INTERNAL',
           'The tool produced an unexpected result; check the server logs with the correlation id.',
         );
+      }
+      if (spec.risk === 'destructive' && this.alerts) {
+        await this.alerts.send({
+          type: 'destructive_action',
+          occurred_at: this.clock.nowIso(),
+          principal_id: principal.id,
+          guild_id: guildId,
+          tool: spec.name,
+          correlation_id: correlationId,
+        });
       }
       envelope = { ok: true, data: valid.data };
     } catch (error) {

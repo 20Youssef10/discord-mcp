@@ -66,7 +66,7 @@ function nextResponse(stream: PassThrough): Promise<RpcResponse> {
 }
 
 describe('stdio transport', () => {
-  it('exposes instructions, 18 tools, 8 resources (2 static + 6 templates) and 4 prompts over stdio', async () => {
+  it('exposes instructions, 22 tools, 8 resources (2 static + 6 templates) and 8 prompts over stdio', async () => {
     const executor = {
       listable: () =>
         TOOL_CATALOG.filter((spec) => PROFILE_RANK[spec.minProfile] <= PROFILE_RANK.read_only),
@@ -110,7 +110,7 @@ describe('stdio transport', () => {
     write(input, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
     const tools = await toolsResponse;
     expect(tools.error).toBeUndefined();
-    expect(tools.result?.tools).toHaveLength(18);
+    expect(tools.result?.tools).toHaveLength(22);
     expect(tools.result?.tools?.map((tool) => tool.name)).toContain('discord_get_guild');
 
     const resourcesResponse = nextResponse(output);
@@ -126,6 +126,6 @@ describe('stdio transport', () => {
     const promptsResponse = nextResponse(output);
     write(input, { jsonrpc: '2.0', id: 5, method: 'prompts/list' });
     const prompts = await promptsResponse;
-    expect(prompts.result?.prompts).toHaveLength(4);
+    expect(prompts.result?.prompts).toHaveLength(8);
   });
 });

@@ -10,6 +10,7 @@
 | Gateway worker | `node apps/discord-gateway/dist/index.js` (`ENABLE_GATEWAY=true`) | structural events for analytics, scheduler tick, daily snapshots |
 | Docker Compose | `docker compose up -d` | HTTP server + optional Gateway worker over one shared SQLite volume (see `docker-compose.yml`) |
 | Policy CLI | `node scripts/policy-cli.mjs <db.sqlite> <command>` | inspect or update stored `guild_config` and `principal_policy` rows without SQL |
+| Init wizard | `npx -y @shinzero/discord-mcp init` | validate the bot token, pick guilds and write `.env` plus client configs |
 
 Run exactly one scheduler per storage file: either `HTTP_RUN_JOBS=true` in one HTTP process, or the one-shot command on a timer, or the Gateway worker. The claim query is transactional, so an overlap cannot post an announcement twice, but there is no reason to invite the contention.
 
@@ -95,3 +96,7 @@ Edit the tokens file and restart the HTTP process. Tokens are compared in consta
 | `JOB_NOT_EDITABLE` / `JOB_NOT_RETRYABLE` | Job is no longer pending / failed, or a concurrent runner claimed it | List jobs with `discord_list_announcement_jobs` and only edit pending or retry failed jobs |
 | Bulk-delete challenge warns about 14-day-old messages | Some selected snowflakes predate Discord's 14-day bulk-delete window | Remove those IDs or pass `dry_run: true` to see exactly which IDs Discord accepts |
 | Bans or prune preview return `FEATURE_DISABLED` | Moderation reads sit behind `DISCORD_ENABLE_MODERATION` | Enable the moderation flag and use the `admin` profile |
+| Recurring job stops after a downtime | It reached `max_runs` or `ends_at`, or its channel left the allowlist | List jobs with `discord_list_announcement_jobs`; missed ticks coalesce rather than replaying one by one |
+| Event reminder vanished | The bound scheduled event was cancelled, completed or deleted | Recreate the reminder with `discord_schedule_announcement` (`event_id` + `offset_minutes`) |
+| `AUTOMATION_ALERT_WEBHOOK_URL` refused at startup | Non-HTTPS URL, embedded credentials, loopback/private IP, or missing/short secret | Use a public HTTPS endpoint and set `AUTOMATION_ALERT_WEBHOOK_SECRET` to 16+ characters |
+| `npm run openapi:check` fails | A REST path/verb no longer exists in Discord's v10 OpenAPI spec | Update `packages/discord-rest` and refresh `docs/discord-openapi-routes.json` from the official spec |

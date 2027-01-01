@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import type { Profile } from '@discord-mcp/contracts';
 import { MCP_SCOPES, PROFILES } from '@discord-mcp/contracts';
 import type { StaticToken } from '@discord-mcp/mcp';
+import { validateAlertWebhookUrl } from '@discord-mcp/automation';
 
 export type MassMentionMode = 'deny' | 'allow';
 export type AuthMode = 'none' | 'static' | 'oidc';
@@ -53,6 +54,7 @@ export interface Config {
   readonly localPrincipalId: string;
   readonly localScopes: string[];
   readonly permissionCacheSeconds: number;
+  readonly alertWebhook?: { readonly url: string; readonly secret: string };
 }
 
 export class ConfigError extends Error {
@@ -229,6 +231,21 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     return valid;
   };
 
+  const alertUrl = str('AUTOMATION_ALERT_WEBHOOK_URL');
+  const alertSecret = str('AUTOMATION_ALERT_WEBHOOK_SECRET');
+  if (alertUrl) {
+    try {
+      validateAlertWebhookUrl(alertUrl);
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error));
+    }
+    if (!alertSecret || alertSecret.length < 16) {
+      problems.push(
+        'AUTOMATION_ALERT_WEBHOOK_SECRET (at least 16 characters) is required when AUTOMATION_ALERT_WEBHOOK_URL is set',
+      );
+    }
+  }
+
   const config: Config = {
     nodeEnv: str('NODE_ENV', 'development') ?? 'development',
     botToken,
@@ -282,6 +299,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     localPrincipalId: str('MCP_LOCAL_PRINCIPAL_ID', 'local') ?? 'local',
     localScopes,
     permissionCacheSeconds: int('DISCORD_PERMISSION_CACHE_SECONDS', 60, 0, 600),
+    ...(alertUrl && alertSecret ? { alertWebhook: { url: alertUrl, secret: alertSecret } } : {}),
   };
   if (problems.length > 0) throw new ConfigError(problems);
   return config;

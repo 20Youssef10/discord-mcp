@@ -32,7 +32,8 @@ import {
 } from '@discord-mcp/contracts';
 import type { DiffEntry } from '@discord-mcp/contracts';
 import { checkMentions } from '@discord-mcp/policy';
-import { toJobView } from '@discord-mcp/automation';
+import type { RecurrenceSpec } from '@discord-mcp/contracts';
+import { nextOccurrence, toJobView, validateRecurrence } from '@discord-mcp/automation';
 import { defineHandler } from './executor.ts';
 import type { ToolContext } from './executor.ts';
 import { assertBotIdentity } from './permission-preflight.ts';
@@ -541,25 +542,88 @@ export const writeHandlers = [
       status: input.status ? EVENT_STATUS[input.status] : undefined,
       entityType: existing.entity_type,
     });
-    return { event: eventView(event), changed: [...changed] };
+    const sync = await ctx.automation.syncEventJobs(
+      input.guild_id,
+      input.event_id,
+      event.status === 3 || event.status === 4 ? null : event.scheduled_start_time,
+    );
+    return {
+      event: eventView(event),
+      changed: [...changed],
+      linked_jobs_cancelled: sync.cancelled,
+      linked_jobs_rescheduled: sync.rescheduled,
+    };
   }),
 
   defineHandler(deleteScheduledEvent, async (input, ctx) => {
     await ctx.rest.deleteScheduledEvent(input.guild_id, input.event_id);
-    return { guild_id: input.guild_id, event_id: input.event_id, deleted: true };
+    const sync = await ctx.automation.syncEventJobs(input.guild_id, input.event_id, null);
+    return {
+      guild_id: input.guild_id,
+      event_id: input.event_id,
+      deleted: true,
+      linked_jobs_cancelled: sync.cancelled,
+    };
   }),
 
   defineHandler(scheduleAnnouncement, async (input, ctx) => {
     const allowedMentions = mentionsFor(input, ctx);
+    let runAt = input.run_at;
+    let recurrence: RecurrenceSpec | undefined;
+    let eventBinding:
+      { eventId: string; offsetMinutes: number; originalStartTime: string } | undefined;
+
+    if (input.recurrence) {
+      recurrence = {
+        kind: input.recurrence.kind,
+        timezone: input.recurrence.timezone,
+        ...(input.recurrence.expression ? { expression: input.recurrence.expression } : {}),
+        ...(input.recurrence.interval_hours !== undefined
+          ? { intervalHours: input.recurrence.interval_hours }
+          : {}),
+        ...(input.recurrence.max_runs !== undefined ? { maxRuns: input.recurrence.max_runs } : {}),
+        ...(input.recurrence.ends_at ? { endsAt: input.recurrence.ends_at } : {}),
+      };
+      validateRecurrence(recurrence, Date.parse(ctx.nowIso));
+      const first = nextOccurrence(recurrence, ctx.nowIso, 0);
+      if (!first) {
+        throw new DiscordMcpError('VALIDATION_FAILED', 'This recurrence has no future occurrence.');
+      }
+      runAt = first;
+    } else if (input.event_id) {
+      const event = await ctx.rest.getScheduledEvent(input.guild_id, input.event_id);
+      if (event.status === 3 || event.status === 4) {
+        throw new DiscordMcpError(
+          'CONFLICT',
+          'Reminders cannot be bound to a completed or cancelled event.',
+        );
+      }
+      const offsetMinutes = input.offset_minutes ?? 0;
+      const startMs = Date.parse(event.scheduled_start_time);
+      if (!Number.isFinite(startMs)) {
+        throw new DiscordMcpError('VALIDATION_FAILED', 'The event has an invalid start time.');
+      }
+      runAt = new Date(startMs + offsetMinutes * 60_000).toISOString();
+      eventBinding = {
+        eventId: event.id,
+        offsetMinutes,
+        originalStartTime: event.scheduled_start_time,
+      };
+    }
+    if (!runAt) {
+      throw new DiscordMcpError('VALIDATION_FAILED', 'Pass run_at, recurrence or event_id.');
+    }
     const { job, created } = await ctx.automation.schedule({
       guildId: input.guild_id,
       channelId: input.channel_id,
       createdBy: ctx.principal.id,
       createdByKind: ctx.principal.kind,
       createdByScopes: ctx.principal.scopes,
-      runAt: input.run_at,
+      runAt,
       payload: { content: input.content ?? '', embeds: input.embeds ?? [], allowedMentions },
       idempotencyKey: input.idempotency_key,
+      ...(recurrence ? { recurrence } : {}),
+      ...(eventBinding ? { eventBinding } : {}),
     });
     if (created) await ctx.analytics.recordJob(input.guild_id, 'scheduled');
     return { job: toJobView(job), created };
@@ -623,6 +687,27 @@ export const writeHandlers = [
       {
         ...(input.channel_id !== undefined ? { channelId: input.channel_id } : {}),
         ...(input.run_at !== undefined ? { runAt: input.run_at } : {}),
+        ...(input.recurrence !== undefined
+          ? {
+              recurrence:
+                input.recurrence === null
+                  ? null
+                  : ({
+                      kind: input.recurrence.kind,
+                      timezone: input.recurrence.timezone,
+                      ...(input.recurrence.expression
+                        ? { expression: input.recurrence.expression }
+                        : {}),
+                      ...(input.recurrence.interval_hours !== undefined
+                        ? { intervalHours: input.recurrence.interval_hours }
+                        : {}),
+                      ...(input.recurrence.max_runs !== undefined
+                        ? { maxRuns: input.recurrence.max_runs }
+                        : {}),
+                      ...(input.recurrence.ends_at ? { endsAt: input.recurrence.ends_at } : {}),
+                    } satisfies RecurrenceSpec),
+            }
+          : {}),
         payload: {
           content: mergedContent,
           embeds: mergedEmbeds,

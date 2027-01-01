@@ -166,3 +166,21 @@ human might also want are one dry run away.
 - **Search scope:** `discord_search_channel_history` (post-v0.2.0) will stay strictly
   REST-paginated with a hard per-call ceiling of 500 messages, so no call can be tuned into an
   unbounded scan and no message content is persisted.
+
+## 25. v0.3.0 recurrence, event links and signed alerts
+
+- **Recurrence evaluation:** one stored `pending` row per recurring series, with `run_count`
+  tracking completed occurrences and `nextOccurrence` computed from the *actual* execution time.
+  Missed ticks during downtime coalesce into a single delivery on recovery (decision #24), and
+  `max_runs` / `ends_at` move the row to `succeeded` when the series completes. A bounded
+  5-field cron evaluator with `Intl`-based IANA timezone conversion avoids a scheduler dependency;
+  DST spring-forward gaps are skipped rather than firing twice.
+- **Event-linked consistency:** `event_id` + `offset_minutes` bind a job to a Discord Scheduled
+  Event. Event edits and deletions call `AutomationService.syncEventJobs`, and the runner
+  re-fetches the event before every send so a cancelled event can never produce a reminder even
+  if the edit happened through another client.
+- **Alert callbacks:** `AUTOMATION_ALERT_WEBHOOK_URL` requires an HTTPS, non-private URL and a
+  16+ character `AUTOMATION_ALERT_WEBHOOK_SECRET`. Payloads contain IDs and error codes only;
+  the HMAC-SHA256 signature covers `<unix timestamp>.<body>`, and requests use `redirect: 'error'`
+  to keep signatures and payloads from being forwarded. Delivery failures are logged and never
+  break the underlying tool call or job runner.

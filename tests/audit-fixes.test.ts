@@ -449,6 +449,7 @@ describe('storage and domain regressions', () => {
       payload: { content: 'hi', embeds: [], allowedMentions: { parse: ['users' as const] } },
       idempotencyKey: jobId,
       attemptCount: 0,
+      runCount: 0,
       lastErrorCode: null,
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',

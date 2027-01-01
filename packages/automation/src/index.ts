@@ -8,14 +8,20 @@ import type {
   AutomationJob,
   AutomationJobStore,
   Clock,
+  EventBinding,
   IdGenerator,
   JobStatus,
   Logger,
+  RecurrenceSpec,
   ToolOutput,
 } from '@discord-mcp/contracts';
 import { DiscordMcpError } from '@discord-mcp/contracts';
 import type { scheduleAnnouncement } from '@discord-mcp/contracts';
 import { stableStringify } from '@discord-mcp/policy';
+import { nextOccurrence, validateRecurrence } from './recurrence.ts';
+
+export * from './recurrence.ts';
+export * from './alerts.ts';
 
 export type JobView = ToolOutput<typeof scheduleAnnouncement>['job'];
 export type CreatorKind = 'local' | 'static' | 'oidc';
@@ -31,6 +37,8 @@ export interface ScheduleInput {
   readonly runAt: string;
   readonly payload: AnnouncementPayload;
   readonly idempotencyKey?: string;
+  readonly recurrence?: RecurrenceSpec;
+  readonly eventBinding?: EventBinding;
 }
 
 export interface AutomationDeps {
@@ -50,9 +58,20 @@ export function toJobView(job: AutomationJob): JobView {
     status: job.status,
     created_by: job.createdBy,
     attempt_count: job.attemptCount,
+    run_count: job.runCount,
     last_error_code: job.lastErrorCode,
     content_preview: (job.payload.content ?? '').slice(0, 80),
     idempotency_key: job.idempotencyKey,
+    ...(job.recurrence ? { recurrence: job.recurrence } : {}),
+    ...(job.eventBinding
+      ? {
+          event_binding: {
+            event_id: job.eventBinding.eventId,
+            offset_minutes: job.eventBinding.offsetMinutes,
+            original_start_time: job.eventBinding.originalStartTime,
+          },
+        }
+      : {}),
     created_at: job.createdAt,
   };
 }
@@ -97,6 +116,8 @@ export class AutomationService {
             input.payload.content,
             input.payload.embeds,
             input.payload.allowedMentions,
+            input.recurrence ?? null,
+            input.eventBinding ?? null,
           ]),
         )
         .digest('hex')
@@ -114,7 +135,10 @@ export class AutomationService {
       payload: input.payload,
       idempotencyKey,
       attemptCount: 0,
+      runCount: 0,
       lastErrorCode: null,
+      ...(input.recurrence ? { recurrence: input.recurrence } : {}),
+      ...(input.eventBinding ? { eventBinding: input.eventBinding } : {}),
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -213,6 +237,7 @@ export class AutomationService {
     patch: {
       readonly channelId?: string;
       readonly runAt?: string;
+      readonly recurrence?: RecurrenceSpec | null;
       readonly payload?: AnnouncementPayload;
     },
   ): Promise<{ job: AutomationJob; changed: string[] }> {
@@ -237,6 +262,20 @@ export class AutomationService {
       if (runAt !== job.runAt) {
         updated.runAt = runAt;
         changed.push('run_at');
+      }
+    }
+    if (patch.recurrence !== undefined) {
+      if (patch.recurrence === null) {
+        if (updated.recurrence) {
+          delete updated.recurrence;
+          changed.push('recurrence');
+        }
+      } else {
+        validateRecurrence(patch.recurrence, this.clock.now().getTime());
+        if (stableStringify(patch.recurrence) !== stableStringify(updated.recurrence)) {
+          updated.recurrence = patch.recurrence;
+          changed.push('recurrence');
+        }
       }
     }
     if (patch.payload !== undefined) {
@@ -360,6 +399,79 @@ export class AutomationService {
       },
       { ifStatus: 'running' },
     );
+  }
+
+  /**
+   * Advances a recurring job after a successful occurrence. `nextOccurrence` is computed from the
+   * actual execution time, so missed ticks during downtime coalesce into one delivery on recovery.
+   */
+  async completeRecurring(job: AutomationJob): Promise<{ job: AutomationJob; completed: boolean }> {
+    const nowIso = this.clock.nowIso();
+    const runCount = job.runCount + 1;
+    const next = job.recurrence ? nextOccurrence(job.recurrence, nowIso, runCount) : null;
+    const updated: AutomationJob = next
+      ? {
+          ...job,
+          status: 'pending',
+          runAt: next,
+          attemptCount: 0,
+          runCount,
+          updatedAt: nowIso,
+        }
+      : {
+          ...job,
+          status: 'succeeded',
+          attemptCount: 0,
+          runCount,
+          updatedAt: nowIso,
+        };
+    await this.store.update(updated, { ifStatus: 'running' });
+    return { job: updated, completed: next === null };
+  }
+
+  /**
+   * Reconciles event-linked jobs when a Discord Scheduled Event is edited or deleted. A null
+   * `startTimeIso` cancels every active linked job; a changed start time recomputes their run time
+   * with coalescing (an already-imminent reminder fires once on recovery).
+   */
+  async syncEventJobs(
+    guildId: string,
+    eventId: string,
+    startTimeIso: string | null,
+  ): Promise<{ cancelled: number; rescheduled: number }> {
+    const jobs = await this.store.list({ guildId, limit: 1000 });
+    const nowMs = this.clock.now().getTime();
+    const nowIso = this.clock.nowIso();
+    let cancelled = 0;
+    let rescheduled = 0;
+    for (const job of jobs) {
+      if (job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled')
+        continue;
+      if (job.eventBinding?.eventId !== eventId) continue;
+      if (startTimeIso === null) {
+        await this.store.update({ ...job, status: 'cancelled', updatedAt: nowIso });
+        cancelled += 1;
+        continue;
+      }
+      if (job.eventBinding.originalStartTime === startTimeIso) continue;
+      const targetMs = Date.parse(startTimeIso) + job.eventBinding.offsetMinutes * 60_000;
+      const runAt = new Date(
+        Math.max(Number.isFinite(targetMs) ? targetMs : nowMs, nowMs),
+      ).toISOString();
+      await this.store.update(
+        {
+          ...job,
+          status: 'pending',
+          runAt,
+          attemptCount: 0,
+          eventBinding: { ...job.eventBinding, originalStartTime: startTimeIso },
+          updatedAt: nowIso,
+        },
+        { ifStatus: job.status },
+      );
+      rescheduled += 1;
+    }
+    return { cancelled, rescheduled };
   }
 
   async purgeExpired(retentionDays: number): Promise<number> {

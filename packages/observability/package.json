@@ -1,6 +1,6 @@
 {
   "name": "@discord-mcp/observability",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -8,6 +8,6 @@
   },
   "types": "./src/index.ts",
   "dependencies": {
-    "@discord-mcp/contracts": "^0.2.0"
+    "@discord-mcp/contracts": "^0.3.0"
   }
 }

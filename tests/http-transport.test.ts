@@ -135,8 +135,12 @@ describe('streamable HTTP transport', () => {
       [
         'discord_draft_announcement',
         'discord_explain_activity_summary',
+        'discord_permission_audit',
+        'discord_plan_event',
         'discord_review_channel_setup',
         'discord_summarize_audit_log',
+        'discord_triage_incident',
+        'discord_weekly_digest',
       ].sort(),
     );
 

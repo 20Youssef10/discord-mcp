@@ -1,5 +1,7 @@
 import { z } from 'zod/v4';
 import {
+  CompactFlag,
+  CompactGuildView,
   defineTool,
   EventView,
   GuildDetail,
@@ -33,12 +35,13 @@ export const listGuilds = defineTool({
         .describe('Maximum guilds to return (1-200)'),
       before: Snowflake.optional().describe('Return guilds with an ID lower than this'),
       after: Snowflake.optional().describe('Return guilds with an ID higher than this'),
+      compact: CompactFlag,
     })
     .refine((value) => !(value.before && value.after), {
       message: 'pass either before or after, not both',
     }),
   output: z.object({
-    guilds: z.array(GuildSummary),
+    guilds: z.array(z.union([GuildSummary, CompactGuildView])),
     total_returned: z.number().int(),
     allowlist_active: z
       .boolean()

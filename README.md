@@ -1,6 +1,6 @@
 # discord-mcp
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server for Discord communities: 60 tools, 4 prompts, 2 static resources and 6 resource templates for guilds, channels, messages, members, roles, moderation, scheduled events, audit logs, analytics, scheduled announcements and the bot account itself (identity, global user lookup, opt-in direct messages, leave guild, prune, bulk delete, reactions, crossposts). High-impact writes support `dry_run` previews, confirmation challenges carry human-readable diffs, and the package is runnable with `npx -y @shinzero/discord-mcp`.
+A [Model Context Protocol](https://modelcontextprotocol.io) server for Discord communities: 64 tools, 8 prompts, 2 static resources and 6 resource templates for guilds, channels, messages, members, roles, moderation, scheduled events, audit logs, analytics, scheduled announcements and the bot account itself (identity, global user lookup, opt-in direct messages, leave guild, prune, bulk delete, reactions, crossposts). High-impact writes support `dry_run` previews, confirmation challenges carry human-readable diffs, and the package is runnable with `npx -y @shinzero/discord-mcp`.
 
 It is platform neutral: standard Node.js (22.18 or newer), stdio or self-hosted Streamable HTTP, SQLite or in-memory storage, no vendor-specific runtime. It runs on Linux, macOS and Windows, bare metal, a container or any Node host.
 
@@ -182,6 +182,29 @@ structural audit trail (admin + `discord.audit.read`); `discord_edit_announcemen
 flags, rate-limit health — no secrets) are new resources. Operators edit stored policy rows with
 `node scripts/policy-cli.mjs <db.sqlite> <command>` instead of hand-writing SQL.
 
+### v0.3.0 additions: scheduling maturity, bounded reads and onboarding
+
+- **Recurring announcements:** `discord_schedule_announcement` accepts `recurrence` with `cron`
+  (5-field local time, `?` for day-of-month/day-of-week, weekday names supported) or
+  `interval_hours`, an IANA `timezone`, and `max_runs` / `ends_at` bounds. Every occurrence
+  re-authorizes; after downtime, missed ticks coalesce and the most recent missed occurrence fires
+  once on recovery.
+- **Event-linked reminders:** pass `event_id` with `offset_minutes` (for example `-1440` for T-24h,
+  `-60` for T-1h). Editing a scheduled event reschedules linked pending jobs; cancelling or
+  deleting the event cancels them, and the runner re-checks the event before every send.
+- **Signed failure alerts:** `AUTOMATION_ALERT_WEBHOOK_URL` plus `AUTOMATION_ALERT_WEBHOOK_SECRET`
+  enables HMAC-SHA256 signed POST callbacks (`X-Discord-Mcp-Timestamp` and
+  `X-Discord-Mcp-Signature`) on dead-letter jobs and destructive tool execution. HTTPS only, no
+  loopback/private IP literals, no message content in payloads.
+- **Four bounded read tools:** `discord_get_message_context`,
+  `discord_search_channel_history` (hard 500-message REST-paginated cap, no content persistence),
+  `discord_list_reactions` and `discord_list_scheduled_event_users`.
+- **Token efficiency and DX:** `compact: true` on all list tools, four new prompts
+  (`discord_permission_audit`, `discord_triage_incident`, `discord_plan_event`,
+  `discord_weekly_digest`), `npx -y @shinzero/discord-mcp init` onboarding wizard, and
+  `npm run openapi:check` (also run in CI) validating every REST route against Discord's official
+  v10 OpenAPI snapshot.
+
 ## Client compatibility
 
 The server speaks stdio and the MCP Streamable HTTP transport (spec 2026-07-28) through the
@@ -200,13 +223,13 @@ Beyond the wire protocol, for agent and client compatibility:
 - every result is JSON with `structuredContent` (the envelope: `ok`, then `data` or `error` with a
   stable code and a readable message), and tool failures are `isError` results rather than protocol
   errors, so agents can read them and recover;
-- `tools/list` is deterministic (sorted by name): 60 tools total, 18 visible at the default
+- `tools/list` is deterministic (sorted by name): 64 tools total, 22 visible at the default
   `read_only` profile, and clients can page the list;
 - prompts expose argument metadata, and resources are standard `discord://` templates.
 
 ## Verification
 
-This delivery was checked on Linux with Node v26.15.1 (engine floor: Node 22.18). `npm run check` is green in all four stages: the TypeScript compiler reports 0 errors, eslint reports 0 problems, Prettier finds no differences, and vitest passes 241 of 241 tests across 34 files (about 76.7% statement coverage), including the security, protocol, retention, tools/list, shutdown and v0.2.0 milestone suites. `npm run build` bundles all three apps with esbuild, and both transports answer smoke requests: stdio and HTTP both return `instructions` and list tools (18 at the default `read_only` profile, 56 at `admin` with the moderation flag), and HTTP serves `GET /healthz`, returns `401` for a wrong bearer token and completes `initialize` and `tools/list` with a static token. The `discord-mcp` bin launcher was exercised over stdio the same way, and `scripts/policy-cli.mjs` was driven against a throwaway SQLite database (set, get, list, delete, invalid-input paths). No request was sent to the live Discord API: the REST client is tested against a mock `fetch` and the executor against a fake REST port, so real rate limiting, permissions and intents are covered only as far as the documented behaviour goes.
+This delivery was checked on Linux with Node v26.15.1 (engine floor: Node 22.18). `npm run check` is green in all four stages: the TypeScript compiler reports 0 errors, eslint reports 0 problems, Prettier finds no differences, and vitest passes 263 of 263 tests across 35 files (about 77.6% statement coverage), including the security, protocol, retention, tools/list, shutdown and v0.2.0/v0.3.0 milestone suites. `npm run build` bundles all three apps with esbuild, and both transports answer smoke requests: stdio and HTTP both return `instructions` and list tools (22 at the default `read_only` profile, 60 at `admin` with the moderation flag), and HTTP serves `GET /healthz`, returns `401` for a wrong bearer token and completes `initialize` and `tools/list` with a static token. The `discord-mcp` bin launcher was exercised over stdio the same way, and `scripts/policy-cli.mjs` was driven against a throwaway SQLite database (set, get, list, delete, invalid-input paths), `discord-mcp init` was exercised non-interactively, and `scripts/check-openapi.mjs` validated all 55 REST routes against Discord's official OpenAPI v10 snapshot. No request was sent to the live Discord API: the REST client is tested against a mock `fetch` and the executor against a fake REST port, so real rate limiting, permissions and intents are covered only as far as the documented behaviour goes.
 
 Run `npm run check`. Individually: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`; `npm run build` and `npm run test:coverage` are separate. After building, `node apps/mcp-http/dist/index.js --run-due-jobs` applies pending migrations and processes due announcements once. `npm run storage:migrate` migrates a SQLite file without starting a server.
 

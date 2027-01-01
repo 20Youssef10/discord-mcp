@@ -12,6 +12,7 @@ import {
   getGrowthSummary,
   getMember,
   getMessage,
+  getMessageContext,
   getRole,
   listActiveThreads,
   listAnnouncementJobs,
@@ -21,10 +22,13 @@ import {
   listMembers,
   listMessages,
   listPinnedMessages,
+  listReactions,
   listRoles,
+  listScheduledEventUsers,
   listScheduledEvents,
   prunePreview,
   queryMcpAudit,
+  searchChannelHistory,
 } from '@discord-mcp/contracts';
 import { toJobView } from '@discord-mcp/automation';
 import { defineHandler } from './executor.ts';
@@ -34,6 +38,13 @@ import {
   channelDetail,
   channelSummary,
   channelTypeName,
+  compactBanView,
+  compactChannelView,
+  compactEventView,
+  compactGuildView,
+  compactMemberView,
+  compactMessageView,
+  compactRoleView,
   eventView,
   guildDetail,
   guildSummary,
@@ -59,7 +70,7 @@ export const readHandlers = [
       .filter((guild) => !allowed || allowed.has(guild.id))
       .slice(0, input.limit);
     return {
-      guilds: visible.map(guildSummary),
+      guilds: visible.map(input.compact ? compactGuildView : guildSummary),
       total_returned: visible.length,
       allowlist_active: Boolean(allowed),
       allowlist_size: allowed?.size ?? 0,
@@ -174,7 +185,7 @@ export const readHandlers = [
       .sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.id.localeCompare(b.id));
     return {
       guild_id: input.guild_id,
-      channels: visible.map(channelSummary),
+      channels: visible.map(input.compact ? compactChannelView : channelSummary),
       total_returned: visible.length,
     };
   }),
@@ -190,13 +201,17 @@ export const readHandlers = [
       after: input.after,
       around: input.around,
     });
-    const views = messages.map((message) => messageView(message, ctx.botUserId));
+    const views = messages.map((message) =>
+      input.compact ? compactMessageView(message) : messageView(message, ctx.botUserId),
+    );
     return {
       channel_id: input.channel_id,
       guild_id: ctx.guildId ?? '',
       messages: views,
       count: views.length,
-      content_withheld: views.some((view) => !view.from_this_bot && view.content.length === 0),
+      content_withheld: messages.some(
+        (message) => message.author?.id !== ctx.botUserId && (message.content ?? '').length === 0,
+      ),
     };
   }),
 
@@ -219,7 +234,7 @@ export const readHandlers = [
     const last = members[members.length - 1]?.user?.id;
     return {
       guild_id: input.guild_id,
-      members: members.map(memberView),
+      members: members.map(input.compact ? compactMemberView : memberView),
       count: members.length,
       ...(last ? { next_after: last } : {}),
       has_more: members.length >= input.limit,
@@ -231,7 +246,7 @@ export const readHandlers = [
     const sorted = [...roles].sort((a, b) => (b.position ?? 0) - (a.position ?? 0));
     return {
       guild_id: input.guild_id,
-      roles: sorted.map((role) => roleView(role, input.guild_id)),
+      roles: sorted.map(input.compact ? compactRoleView : (role) => roleView(role, input.guild_id)),
       total_returned: sorted.length,
     };
   }),
@@ -247,7 +262,11 @@ export const readHandlers = [
     const events = await ctx.rest.listScheduledEvents(input.guild_id, {
       withUserCount: input.with_user_count,
     });
-    return { guild_id: input.guild_id, events: events.map(eventView), count: events.length };
+    return {
+      guild_id: input.guild_id,
+      events: events.map(input.compact ? compactEventView : eventView),
+      count: events.length,
+    };
   }),
 
   defineHandler(getActivitySummary, async (input, ctx) =>
@@ -274,7 +293,15 @@ export const readHandlers = [
       status: input.status,
       limit: input.limit,
     });
-    return { guild_id: input.guild_id, jobs: jobs.map(toJobView), count: jobs.length };
+    return {
+      guild_id: input.guild_id,
+      jobs: jobs.map((job) =>
+        input.compact
+          ? { job_id: job.jobId, status: job.status, run_at: job.runAt }
+          : toJobView(job),
+      ),
+      count: jobs.length,
+    };
   }),
 
   defineHandler(listBans, async (input, ctx) => {
@@ -291,7 +318,7 @@ export const readHandlers = [
     }));
     return {
       guild_id: input.guild_id,
-      bans: views,
+      bans: input.compact ? views.map(compactBanView) : views,
       count: views.length,
       has_more: views.length >= input.limit,
     };
@@ -328,7 +355,7 @@ export const readHandlers = [
       .sort((a, b) => b.id.localeCompare(a.id));
     return {
       guild_id: input.guild_id,
-      threads: threads.map(channelDetail),
+      threads: threads.map(input.compact ? compactChannelView : channelDetail),
       count: threads.length,
     };
   }),
@@ -338,10 +365,11 @@ export const readHandlers = [
       limit: input.limit,
       before: input.before,
     });
-    const messages = pins.items.map((pin) => ({
-      ...messageView(pin.message, ctx.botUserId),
-      pinned_at: pin.pinned_at,
-    }));
+    const messages = pins.items.map((pin) =>
+      input.compact
+        ? compactMessageView(pin.message)
+        : { ...messageView(pin.message, ctx.botUserId), pinned_at: pin.pinned_at },
+    );
     return {
       channel_id: input.channel_id,
       messages,
@@ -375,6 +403,125 @@ export const readHandlers = [
       })),
       count: events.length,
       filter,
+    };
+  }),
+
+  defineHandler(listReactions, async (input, ctx) => {
+    const users = await ctx.rest.listMessageReactions(
+      input.channel_id,
+      input.message_id,
+      input.emoji,
+      { limit: input.limit, after: input.after },
+    );
+    return {
+      channel_id: input.channel_id,
+      message_id: input.message_id,
+      emoji: input.emoji,
+      users: users.map((user) => (input.compact ? { id: user.id } : userRef(user))),
+      count: users.length,
+      has_more: users.length >= input.limit,
+    };
+  }),
+
+  defineHandler(getMessageContext, async (input, ctx) => {
+    const target = await ctx.rest.getMessage(input.channel_id, input.message_id);
+    const project = (message: typeof target) =>
+      input.compact ? compactMessageView(message) : messageView(message, ctx.botUserId);
+    const [older, newer] = await Promise.all([
+      input.before > 0
+        ? ctx.rest.listMessages(input.channel_id, { limit: input.before, before: target.id })
+        : Promise.resolve([]),
+      input.after > 0
+        ? ctx.rest.listMessages(input.channel_id, { limit: input.after, after: target.id })
+        : Promise.resolve([]),
+    ]);
+    const before = [...older].reverse().map(project);
+    const after = newer.map(project);
+    const all = [target, ...older, ...newer];
+    return {
+      channel_id: input.channel_id,
+      guild_id: target.guild_id ?? ctx.guildId ?? '',
+      target: project(target),
+      before,
+      after,
+      content_withheld: all.some(
+        (message) => message.author?.id !== ctx.botUserId && (message.content ?? '').length === 0,
+      ),
+    };
+  }),
+
+  defineHandler(searchChannelHistory, async (input, ctx) => {
+    const project = (message: Awaited<ReturnType<typeof ctx.rest.getMessage>>) =>
+      input.compact ? compactMessageView(message) : messageView(message, ctx.botUserId);
+    const matches: ReturnType<typeof project>[] = [];
+    let scanned = 0;
+    let cursor = input.before;
+    let truncated = false;
+    let contentWithheld = false;
+    const query = input.query?.toLowerCase();
+    while (scanned < input.max_scan && matches.length < input.limit) {
+      const pageLimit = Math.min(100, input.max_scan - scanned);
+      const page = await ctx.rest.listMessages(input.channel_id, {
+        limit: pageLimit,
+        ...(cursor ? { before: cursor } : {}),
+      });
+      if (page.length === 0) break;
+      for (const message of page) {
+        scanned += 1;
+        cursor = message.id;
+        if (message.author?.id !== ctx.botUserId && (message.content ?? '').length === 0)
+          contentWithheld = true;
+        if (input.author_id && message.author?.id !== input.author_id) continue;
+        if (input.has_attachment !== undefined)
+          if (Boolean(message.attachments?.length) !== input.has_attachment) continue;
+        const day = message.timestamp.slice(0, 10);
+        if (input.from && day < input.from) continue;
+        if (input.to && day > input.to) continue;
+        if (query && !(message.content ?? '').toLowerCase().includes(query)) continue;
+        matches.push(project(message));
+        if (matches.length >= input.limit || scanned >= input.max_scan) {
+          truncated = true;
+          break;
+        }
+      }
+      if (page.length < pageLimit) break;
+      if (scanned >= input.max_scan) truncated = true;
+    }
+    return {
+      channel_id: input.channel_id,
+      guild_id: ctx.guildId ?? '',
+      messages: matches,
+      count: matches.length,
+      scanned,
+      truncated,
+      next_before: truncated ? (cursor ?? null) : null,
+      content_withheld: contentWithheld,
+    };
+  }),
+
+  defineHandler(listScheduledEventUsers, async (input, ctx) => {
+    const entries = await ctx.rest.listScheduledEventUsers(input.guild_id, input.event_id, {
+      limit: input.limit,
+      after: input.after,
+      withMember: input.with_member,
+    });
+    return {
+      guild_id: input.guild_id,
+      event_id: input.event_id,
+      users: entries.map((entry) => ({
+        user: input.compact ? { id: entry.user.id } : userRef(entry.user),
+        ...(entry.member
+          ? {
+              member: {
+                nick: entry.member.nick ?? null,
+                ...(entry.member.roles ? { roles: entry.member.roles } : {}),
+                ...(entry.member.joined_at ? { joined_at: entry.member.joined_at } : {}),
+              },
+            }
+          : {}),
+      })),
+      count: entries.length,
+      has_more: entries.length >= input.limit,
     };
   }),
 ];

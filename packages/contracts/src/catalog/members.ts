@@ -1,5 +1,13 @@
 import { z } from 'zod/v4';
-import { GuildId, MemberView, Snowflake, UserId, defineTool } from './common.ts';
+import {
+  CompactFlag,
+  CompactMemberView,
+  GuildId,
+  MemberView,
+  Snowflake,
+  UserId,
+  defineTool,
+} from './common.ts';
 
 export const getMember = defineTool({
   name: 'discord_get_member',
@@ -32,10 +40,11 @@ export const listMembers = defineTool({
     guild_id: GuildId,
     limit: z.number().int().min(1).max(1000).default(100).describe('Members to return (1-1000)'),
     after: UserId.optional().describe('Continue after this user ID'),
+    compact: CompactFlag,
   }),
   output: z.object({
     guild_id: GuildId,
-    members: z.array(MemberView),
+    members: z.array(z.union([MemberView, CompactMemberView])),
     count: z.number().int(),
     next_after: Snowflake.optional().describe('Pass as `after` to fetch the next page'),
     has_more: z.boolean(),

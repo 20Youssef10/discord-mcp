@@ -2,13 +2,16 @@ import { z } from 'zod/v4';
 import {
   AllowedMentionsInputSchema,
   ChannelId,
+  CompactFlag,
   EmbedsInput,
+  EventId,
   GuildId,
   IsoDateTime,
   JobStatusSchema,
   JobView,
   MAX_EMBED_TOTAL_CHARS,
   MessageContentInput,
+  RecurrenceView,
   embedTotalCharacters,
   defineTool,
 } from './common.ts';
@@ -18,6 +21,30 @@ export const IdempotencyKey = z
   .regex(/^[A-Za-z0-9_-]{8,128}$/, 'use 8-128 characters: letters, digits, "_" or "-"')
   .describe(
     'Your own key for this job; repeating a call with the same key returns the existing job instead of scheduling a second one',
+  );
+
+export const RecurrenceInput = RecurrenceView.extend({
+  timezone: z
+    .string()
+    .min(1)
+    .max(64)
+    .describe('IANA timezone for cron evaluation, e.g. Europe/London or America/New_York'),
+  expression: z
+    .string()
+    .max(100)
+    .optional()
+    .describe(
+      '5-field local-time cron: minute hour day-of-month month day-of-week; use ? for DOM or DOW',
+    ),
+});
+
+const EventOffset = z
+  .number()
+  .int()
+  .min(-10080)
+  .max(10080)
+  .describe(
+    'Minutes relative to the scheduled event start; negative means before, e.g. -1440 for T-24h and -60 for T-1h',
   );
 
 const JobContent = z
@@ -37,9 +64,12 @@ export const scheduleAnnouncement = defineTool({
   title: 'Schedule announcement',
   description:
     "Schedules a message to be posted by the bot at a future time (at most 720 hours ahead, or the operator's " +
-    'limit). The channel must be on the server allowlist. The same checks as for sending apply now and again ' +
-    'when the job runs: a job whose channel left the allowlist fails instead of posting. Mass mentions are ' +
-    'rejected unless the operator allowed them.',
+    'limit). Pass run_at for a one-shot announcement, recurrence for a repeating schedule (5-field cron or ' +
+    'interval_hours with an IANA timezone and optional max_runs/ends_at), or event_id with offset_minutes ' +
+    'for an event-linked reminder (for example T-24h or T-1h). Recurring jobs re-authorize on every run and ' +
+    'coalesce on recovery: after downtime, only the most recent missed occurrence fires once. Event-linked jobs ' +
+    'are cancelled when their event is cancelled/deleted and rescheduled when the event time changes. ' +
+    'The channel must be on the server allowlist; mass mentions are rejected unless the operator allowed them.',
   risk: 'write',
   scopes: ['discord.automation.write', 'discord.messages.write'],
   minProfile: 'community_ops',
@@ -49,9 +79,16 @@ export const scheduleAnnouncement = defineTool({
     .object({
       guild_id: GuildId,
       channel_id: ChannelId,
-      run_at: IsoDateTime.describe(
-        'When to post the message (ISO 8601, with time zone); must be in the future',
+      run_at: IsoDateTime.optional().describe(
+        'First run time (ISO 8601, with offset); required unless recurrence or event_id is given',
       ),
+      recurrence: RecurrenceInput.optional().describe(
+        'Repeating schedule (cron or interval_hours); mutually exclusive with run_at and event_id',
+      ),
+      event_id: EventId.optional().describe(
+        'Discord scheduled event to bind this announcement to (requires offset_minutes)',
+      ),
+      offset_minutes: EventOffset.optional(),
       content: MessageContentInput.optional(),
       embeds: EmbedsInput.optional(),
       allowed_mentions: AllowedMentionsInputSchema.optional(),
@@ -62,7 +99,31 @@ export const scheduleAnnouncement = defineTool({
     })
     .refine((value) => embedTotalCharacters(value.embeds ?? []) <= MAX_EMBED_TOTAL_CHARS, {
       message: `the embeds exceed ${MAX_EMBED_TOTAL_CHARS} characters in total`,
-    }),
+    })
+    .refine(
+      (value) =>
+        (value.run_at !== undefined ? 1 : 0) +
+          (value.recurrence !== undefined ? 1 : 0) +
+          (value.event_id !== undefined ? 1 : 0) ===
+        1,
+      {
+        message:
+          'pass exactly one scheduling mode: run_at, recurrence, or event_id (+ offset_minutes)',
+      },
+    )
+    .refine((value) => Boolean(value.event_id) === Boolean(value.offset_minutes), {
+      message: 'event_id and offset_minutes must be passed together',
+    })
+    .refine((value) => value.recurrence?.kind !== 'cron' || Boolean(value.recurrence.expression), {
+      message: 'recurrence.kind "cron" requires expression',
+    })
+    .refine(
+      (value) =>
+        value.recurrence?.kind !== 'interval_hours' ||
+        (value.recurrence.interval_hours !== undefined &&
+          Number.isInteger(value.recurrence.interval_hours)),
+      { message: 'recurrence.kind "interval_hours" requires interval_hours (1-720)' },
+    ),
   output: z.object({
     job: JobView,
     created: z.boolean().describe('False when the idempotency key matched an existing job'),
@@ -82,8 +143,18 @@ export const listAnnouncementJobs = defineTool({
     guild_id: GuildId,
     status: JobStatusSchema.optional().describe('Only jobs in this status'),
     limit: z.number().int().min(1).max(100).default(25),
+    compact: CompactFlag,
   }),
-  output: z.object({ guild_id: GuildId, jobs: z.array(JobView), count: z.number().int() }),
+  output: z.object({
+    guild_id: GuildId,
+    jobs: z.array(
+      z.union([
+        JobView,
+        z.object({ job_id: z.string(), status: JobStatusSchema, run_at: IsoDateTime }),
+      ]),
+    ),
+    count: z.number().int(),
+  }),
 });
 
 export const cancelAnnouncementJob = defineTool({
@@ -129,6 +200,9 @@ export const editAnnouncementJob = defineTool({
         'New run time (ISO 8601, with time zone); must stay in the future',
       ),
       channel_id: ChannelId.optional().describe('Move the announcement to this channel'),
+      recurrence: RecurrenceInput.nullable()
+        .optional()
+        .describe('New recurrence, or null to turn a recurring job into a one-shot job'),
       content: MessageContentInput.optional(),
       embeds: EmbedsInput.optional(),
       allowed_mentions: AllowedMentionsInputSchema.optional(),
@@ -137,6 +211,7 @@ export const editAnnouncementJob = defineTool({
       (value) =>
         value.run_at !== undefined ||
         value.channel_id !== undefined ||
+        value.recurrence !== undefined ||
         value.content !== undefined ||
         value.embeds !== undefined ||
         value.allowed_mentions !== undefined,

@@ -251,6 +251,24 @@ export interface DiscordRestPort {
     threads: DiscordChannel[];
     members: DiscordThreadMember[];
   }>;
+  /** Users who reacted with one emoji; `after` is a user-ID cursor. */
+  listMessageReactions(
+    channelId: string,
+    messageId: string,
+    emoji: string,
+    params?: { limit?: number; after?: string },
+  ): Promise<DiscordUser[]>;
+  /** Users interested in a scheduled event; `after` is a user-ID cursor. */
+  listScheduledEventUsers(
+    guildId: string,
+    eventId: string,
+    params?: { limit?: number; after?: string; withMember?: boolean },
+  ): Promise<
+    {
+      user: DiscordUser;
+      member?: { nick?: string | null; roles?: string[]; joined_at?: string | null };
+    }[]
+  >;
 
   listGuildBans(
     guildId: string,
@@ -299,6 +317,7 @@ export interface DiscordRestPort {
     guildId: string,
     params?: { withUserCount?: boolean },
   ): Promise<DiscordScheduledEvent[]>;
+  getScheduledEvent(guildId: string, eventId: string): Promise<DiscordScheduledEvent>;
   createScheduledEvent(
     guildId: string,
     body: CreateScheduledEventBody,
@@ -384,6 +403,26 @@ export interface AnnouncementPayload {
   allowedMentions: AllowedMentions;
 }
 
+/** Bounded recurrence for a scheduled announcement; `cron` uses local wall-clock time. */
+export interface RecurrenceSpec {
+  readonly kind: 'cron' | 'interval_hours';
+  /** 5-field cron: `minute hour day-of-month month day-of-week`. */
+  readonly expression?: string;
+  readonly intervalHours?: number;
+  /** IANA timezone name, e.g. `Europe/London`. */
+  readonly timezone: string;
+  readonly maxRuns?: number;
+  readonly endsAt?: string;
+}
+
+/** Link to a Discord Scheduled Event with a relative offset (negative = before the event). */
+export interface EventBinding {
+  readonly eventId: string;
+  readonly offsetMinutes: number;
+  /** Event start time when the job was created; used to detect reschedules. */
+  readonly originalStartTime: string;
+}
+
 export interface AutomationJob {
   jobId: string;
   guildId: string;
@@ -397,7 +436,11 @@ export interface AutomationJob {
   payload: AnnouncementPayload;
   idempotencyKey: string;
   attemptCount: number;
+  /** Number of occurrences delivered for a recurring job (0 for one-shot jobs). */
+  runCount: number;
   lastErrorCode: string | null;
+  recurrence?: RecurrenceSpec;
+  eventBinding?: EventBinding;
   createdAt: string;
   updatedAt: string;
 }

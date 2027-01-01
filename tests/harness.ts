@@ -210,7 +210,21 @@ export function harness(options: HarnessOptions = {}) {
     profile: options.profile ?? 'community_ops',
     flags,
   });
-  return { storage, clock, logger, executor, principal, resources, rest, confirmations, policy };
+  return {
+    storage,
+    clock,
+    logger,
+    ids,
+    audit,
+    analytics,
+    automation,
+    executor,
+    principal,
+    resources,
+    rest,
+    confirmations,
+    policy,
+  };
 }
 
 export interface Envelope {

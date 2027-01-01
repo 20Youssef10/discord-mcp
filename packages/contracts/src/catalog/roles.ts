@@ -2,6 +2,8 @@ import { z } from 'zod/v4';
 import { PERMISSION_NAMES } from '../permissions.ts';
 import type { PermissionName } from '../permissions.ts';
 import {
+  CompactFlag,
+  CompactRoleView,
   ConfirmationToken,
   DiffEntry,
   GuildId,
@@ -50,10 +52,10 @@ export const listRoles = defineTool({
   minProfile: 'read_only',
   requiresConfirmation: false,
   featureFlag: null,
-  input: z.object({ guild_id: GuildId }),
+  input: z.object({ guild_id: GuildId, compact: CompactFlag }),
   output: z.object({
     guild_id: GuildId,
-    roles: z.array(RoleView),
+    roles: z.array(z.union([RoleView, CompactRoleView])),
     total_returned: z.number().int(),
   }),
 });

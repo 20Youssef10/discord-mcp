@@ -28,7 +28,7 @@ export function buildMcpServer(deps: ServerDeps): McpServer {
   const server = new McpServer(
     {
       name: deps.serviceName ?? 'discord-mcp',
-      version: deps.serviceVersion ?? '0.2.0',
+      version: deps.serviceVersion ?? '0.3.0',
     },
     // Agent guidance shown in the initialize result; the metadata object above cannot carry it.
     { instructions: SERVER_INSTRUCTIONS },

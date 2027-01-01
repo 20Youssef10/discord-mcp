@@ -7,7 +7,7 @@ import type {
   Principal,
 } from '@discord-mcp/contracts';
 import { DiscordMcpError, sendMessage, toDiscordMcpError } from '@discord-mcp/contracts';
-import type { AutomationService } from '@discord-mcp/automation';
+import type { AlertWebhook, AutomationService } from '@discord-mcp/automation';
 import { MAX_ATTEMPTS } from '@discord-mcp/automation';
 import { checkMentions } from '@discord-mcp/policy';
 import type { PolicyEngine } from '@discord-mcp/policy';
@@ -31,6 +31,8 @@ export interface RunnerDeps {
    * job whose creator can no longer be resolved fails closed instead of posting.
    */
   readonly resolvePrincipal?: (principalId: string) => Promise<Principal | null>;
+  /** Optional HMAC-signed webhook for dead-letter failures. */
+  readonly alerts?: AlertWebhook;
 }
 
 export interface RunSummary {
@@ -124,11 +126,71 @@ export class AutomationRunner {
     });
   }
 
+  /** Marks a job permanently failed and emits the optional dead-letter alert. */
+  private async terminalFailure(
+    job: AutomationJob,
+    code: string,
+    decision: 'allowed' | 'denied',
+  ): Promise<'failed'> {
+    const { automation, analytics } = this.deps;
+    await automation.markFailed(job, code);
+    await analytics.recordJob(job.guildId, 'failed');
+    await this.record(job, decision, 'failed', code);
+    if (this.deps.alerts) {
+      await this.deps.alerts.send({
+        type: 'job_dead_letter',
+        occurred_at: this.deps.clock.nowIso(),
+        principal_id: job.createdBy,
+        guild_id: job.guildId,
+        job_id: job.jobId,
+        error_code: code,
+        correlation_id: `job:${job.jobId}`,
+      });
+    }
+    return 'failed';
+  }
+
+  /**
+   * Verifies that an event-linked job's Discord Scheduled Event still exists and still starts at
+   * the expected time. Cancelled/deleted events cancel the job; reschedules push it to the new
+   * time (coalesced) without posting a stale reminder.
+   */
+  private async checkEventBinding(job: AutomationJob): Promise<'ok' | 'removed' | 'rescheduled'> {
+    if (!job.eventBinding) return 'ok';
+    const binding = job.eventBinding;
+    let event;
+    try {
+      event = await this.deps.rest.getScheduledEvent(job.guildId, binding.eventId);
+    } catch (error) {
+      if (error instanceof DiscordMcpError && error.code === 'NOT_FOUND') {
+        await this.deps.automation.syncEventJobs(job.guildId, binding.eventId, null);
+        return 'removed';
+      }
+      throw error;
+    }
+    if (event.status === 3 || event.status === 4) {
+      await this.deps.automation.syncEventJobs(job.guildId, binding.eventId, null);
+      return 'removed';
+    }
+    if (event.scheduled_start_time !== binding.originalStartTime) {
+      await this.deps.automation.syncEventJobs(
+        job.guildId,
+        binding.eventId,
+        event.scheduled_start_time,
+      );
+      return 'rescheduled';
+    }
+    return 'ok';
+  }
+
   private async runJob(
     job: AutomationJob,
     botUserId: string,
   ): Promise<'succeeded' | 'failed' | 'retried'> {
     const { policy, rest, automation, analytics } = this.deps;
+    const eventState = await this.checkEventBinding(job);
+    if (eventState !== 'ok') return 'succeeded';
+
     let principal: Principal = {
       id: job.createdBy,
       kind: job.createdByKind,
@@ -139,10 +201,7 @@ export class AutomationRunner {
     if (this.deps.resolvePrincipal) {
       const current = await this.deps.resolvePrincipal(job.createdBy);
       if (!current || current.scopes.length === 0) {
-        await automation.markFailed(job, 'UNAUTHENTICATED');
-        await analytics.recordJob(job.guildId, 'failed');
-        await this.record(job, 'denied', 'failed', 'UNAUTHENTICATED');
-        return 'failed';
+        return this.terminalFailure(job, 'UNAUTHENTICATED', 'denied');
       }
       principal = current;
     }
@@ -153,10 +212,7 @@ export class AutomationRunner {
       channelId: job.channelId,
     });
     if (!outcome.ok) {
-      await automation.markFailed(job, outcome.code);
-      await analytics.recordJob(job.guildId, 'failed');
-      await this.record(job, 'denied', 'failed', outcome.code);
-      return 'failed';
+      return this.terminalFailure(job, outcome.code, 'denied');
     }
     const mentions = job.payload.allowedMentions;
     const verdict = checkMentions(
@@ -173,10 +229,7 @@ export class AutomationRunner {
       policy.massMentionMode,
     );
     if (!verdict.ok) {
-      await automation.markFailed(job, 'MASS_MENTION_DENIED');
-      await analytics.recordJob(job.guildId, 'failed');
-      await this.record(job, 'denied', 'failed', 'MASS_MENTION_DENIED');
-      return 'failed';
+      return this.terminalFailure(job, 'MASS_MENTION_DENIED', 'denied');
     }
     // Background jobs have no interactive caller to surface a 403 to: verify the bot's Discord
     // permissions before sending and fail the job instead of posting.
@@ -197,10 +250,7 @@ export class AutomationRunner {
         code: 'DISCORD_PERMISSION_MISSING',
         message: 'The bot lacks the Discord permissions needed to send this announcement.',
       });
-      await automation.markFailed(job, mapped.code);
-      await analytics.recordJob(job.guildId, 'failed');
-      await this.record(job, 'denied', 'failed', mapped.code);
-      return 'failed';
+      return this.terminalFailure(job, mapped.code, 'denied');
     }
     try {
       await rest.sendMessage({
@@ -209,7 +259,11 @@ export class AutomationRunner {
         embeds: job.payload.embeds,
         allowedMentions: verdict.allowedMentions,
       });
-      await automation.markSucceeded(job);
+      if (job.recurrence) {
+        await automation.completeRecurring(job);
+      } else {
+        await automation.markSucceeded(job);
+      }
       await analytics.recordJob(job.guildId, 'succeeded');
       await analytics.recordMessageSent(job.guildId);
       await this.record(job, 'allowed', 'success', null);
@@ -225,10 +279,7 @@ export class AutomationRunner {
         await this.record(job, 'allowed', 'failed', mapped.code);
         return 'retried';
       }
-      await automation.markFailed(job, mapped.code);
-      await analytics.recordJob(job.guildId, 'failed');
-      await this.record(job, 'allowed', 'failed', mapped.code);
-      return 'failed';
+      return this.terminalFailure(job, mapped.code, 'allowed');
     }
   }
 }

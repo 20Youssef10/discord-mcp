@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { CompactChannelView, CompactFlag } from './common.ts';
 import type { ChannelType } from './common.ts';
 import {
   ChannelDetail,
@@ -51,10 +52,10 @@ export const listChannels = defineTool({
   minProfile: 'read_only',
   requiresConfirmation: false,
   featureFlag: null,
-  input: z.object({ guild_id: GuildId }),
+  input: z.object({ guild_id: GuildId, compact: CompactFlag }),
   output: z.object({
     guild_id: GuildId,
-    channels: z.array(ChannelSummary),
+    channels: z.array(z.union([ChannelSummary, CompactChannelView])),
     total_returned: z.number().int(),
   }),
 });
@@ -206,10 +207,10 @@ export const listActiveThreads = defineTool({
   minProfile: 'read_only',
   requiresConfirmation: false,
   featureFlag: null,
-  input: z.object({ guild_id: GuildId }),
+  input: z.object({ guild_id: GuildId, compact: CompactFlag }),
   output: z.object({
     guild_id: GuildId,
-    threads: z.array(ChannelDetail),
+    threads: z.array(z.union([ChannelDetail, CompactChannelView])),
     count: z.number().int(),
   }),
 });

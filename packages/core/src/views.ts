@@ -189,6 +189,62 @@ export function eventView(event: DiscordScheduledEvent) {
   };
 }
 
+/** Compact projections for `compact: true` list calls: keep IDs and decision-relevant fields only. */
+export function compactMessageView(message: DiscordMessage) {
+  return {
+    id: message.id,
+    author_id: message.author?.id ?? null,
+    content: message.content ?? '',
+    timestamp: message.timestamp,
+  };
+}
+
+export function compactChannelView(channel: DiscordChannel) {
+  return {
+    id: channel.id,
+    name: channel.name ?? null,
+    type: channelTypeName(channel.type),
+  };
+}
+
+export function compactMemberView(member: DiscordMember) {
+  return {
+    user_id: member.user?.id ?? '',
+    username: member.user?.username ?? null,
+    nick: member.nick ?? null,
+    roles: member.roles ?? [],
+  };
+}
+
+export function compactRoleView(role: DiscordRole) {
+  return {
+    id: role.id,
+    name: role.name ?? '',
+    permissions: role.permissions ?? '0',
+  };
+}
+
+export function compactEventView(event: DiscordScheduledEvent) {
+  return {
+    id: event.id,
+    name: event.name ?? '',
+    status: EVENT_STATUS[event.status] ?? 'scheduled',
+    scheduled_start_time: event.scheduled_start_time,
+  };
+}
+
+export function compactGuildView(guild: DiscordPartialGuild | DiscordGuild) {
+  return { id: guild.id, name: guild.name ?? '' };
+}
+
+export function compactBanView(ban: {
+  user_id: string;
+  username: string | null;
+  reason: string | null;
+}) {
+  return { user_id: ban.user_id, username: ban.username, reason: ban.reason };
+}
+
 export function changeView(change: DiscordAuditLogChange) {
   const text = (value: unknown): { text: string; truncated: boolean } | undefined => {
     if (value === undefined || value === null) return undefined;

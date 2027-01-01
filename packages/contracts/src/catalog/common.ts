@@ -44,6 +44,12 @@ export const ConfirmationToken = z
 
 export const HttpUrl = z.url({ protocol: /^https?$/, error: 'must be an http(s) URL' }).max(2048);
 
+/** Token-budget switch on list tools: strips verbose fields while keeping IDs and decision data. */
+export const CompactFlag = z
+  .boolean()
+  .default(false)
+  .describe('Return a compact view (IDs and essential fields only) to save context tokens');
+
 // ---------------------------------------------------------------------------
 // Message fragments (input side)
 // ---------------------------------------------------------------------------
@@ -324,8 +330,76 @@ export const EventView = z.object({
   creator_id: Snowflake.optional(),
 });
 
+/** Compact projections used when a caller sets `compact: true` on a list tool. */
+export const CompactMessageView = z.object({
+  id: Snowflake,
+  author_id: Snowflake.nullable(),
+  content: z.string(),
+  timestamp: IsoDateTime,
+});
+export const CompactChannelView = z.object({
+  id: Snowflake,
+  name: z.string().nullable(),
+  type: z.enum([
+    'text',
+    'dm',
+    'voice',
+    'group_dm',
+    'category',
+    'announcement',
+    'announcement_thread',
+    'public_thread',
+    'private_thread',
+    'stage',
+    'directory',
+    'forum',
+    'media',
+  ]),
+});
+export const CompactMemberView = z.object({
+  user_id: Snowflake,
+  username: z.string().nullable(),
+  nick: z.string().nullable(),
+  roles: z.array(Snowflake),
+});
+export const CompactRoleView = z.object({
+  id: Snowflake,
+  name: z.string(),
+  permissions: z.string(),
+});
+export const CompactEventView = z.object({
+  id: Snowflake,
+  name: z.string(),
+  status: EventStatusSchema,
+  scheduled_start_time: IsoDateTime,
+});
+export const CompactGuildView = z.object({
+  id: Snowflake,
+  name: z.string(),
+});
+export const CompactBanView = z.object({
+  user_id: Snowflake,
+  username: z.string().nullable(),
+  reason: z.string().nullable(),
+});
+
 export const JobStatusSchema = z.enum(['pending', 'running', 'succeeded', 'failed', 'cancelled']);
 export type JobStatusName = z.infer<typeof JobStatusSchema>;
+
+export const RecurrenceView = z.object({
+  kind: z.enum(['cron', 'interval_hours']),
+  expression: z.string().optional(),
+  interval_hours: z.number().int().optional(),
+  timezone: z.string(),
+  max_runs: z.number().int().optional(),
+  ends_at: IsoDateTime.optional(),
+});
+
+export const EventBindingView = z.object({
+  event_id: Snowflake,
+  offset_minutes: z.number().int(),
+  original_start_time: IsoDateTime,
+});
 
 export const JobView = z.object({
   job_id: z.string(),
@@ -335,9 +409,12 @@ export const JobView = z.object({
   status: JobStatusSchema,
   created_by: z.string(),
   attempt_count: z.number().int(),
+  run_count: z.number().int().describe('Number of occurrences delivered for a recurring job'),
   last_error_code: z.string().nullable(),
   content_preview: z.string().describe('First 80 characters of the announcement text'),
   idempotency_key: z.string(),
+  recurrence: RecurrenceView.optional(),
+  event_binding: EventBindingView.optional(),
   created_at: IsoDateTime,
 });
 
@@ -409,6 +486,10 @@ const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'discord_edit_announcement_job',
   'discord_retry_announcement_job',
   'discord_list_pinned_messages',
+  'discord_get_message_context',
+  'discord_search_channel_history',
+  'discord_list_reactions',
+  'discord_list_scheduled_event_users',
   'discord_get_current_user',
 ]);
 

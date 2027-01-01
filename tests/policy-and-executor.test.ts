@@ -233,12 +233,16 @@ describe('resources and prompts', () => {
 
   it('exposes the four blueprint prompts with a rendered body', async () => {
     const h = harness();
-    expect(h.executor.specs().length).toBe(60);
+    expect(h.executor.specs().length).toBe(64);
     expect(PROMPTS.map((prompt) => prompt.name)).toEqual([
       'discord_draft_announcement',
       'discord_summarize_audit_log',
       'discord_review_channel_setup',
       'discord_explain_activity_summary',
+      'discord_permission_audit',
+      'discord_triage_incident',
+      'discord_plan_event',
+      'discord_weekly_digest',
     ]);
     for (const prompt of PROMPTS)
       expect(prompt.render({ guild_id: GUILD, topic: 'x' })).toContain(GUILD);

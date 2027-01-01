@@ -1,6 +1,7 @@
 {
   "name": "@shinzero/discord-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
+  "mcpName": "io.github.20youssef10/discord-mcp",
   "private": false,
   "description": "Platform-neutral Discord MCP server: transport-independent core, stdio + Streamable HTTP transports, policy engine, audit, analytics and automation.",
   "type": "module",
@@ -51,6 +52,8 @@
     "start:gateway": "node apps/discord-gateway/dist/index.js",
     "storage:migrate": "node scripts/migrate.mjs",
     "policy:cli": "node scripts/policy-cli.mjs",
+    "openapi:check": "node scripts/check-openapi.mjs",
+    "init": "node bin/init.mjs",
     "dev:stdio": "node --watch-path=packages --watch-path=apps scripts/dev-stdio.mjs"
   },
   "devDependencies": {

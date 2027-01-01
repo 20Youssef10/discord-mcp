@@ -32,4 +32,5 @@ jobs:
       - run: npm run format:check
       - run: npm run typecheck
       - run: npm test
+      - run: npm run openapi:check
       - run: npm run build
