@@ -44,8 +44,18 @@ jobs:
           VERSION="${GITHUB_REF#refs/tags/v}"
           if npm view "$PKG@$VERSION" version >/dev/null 2>&1; then
             echo "$PKG@$VERSION is already published; skipping npm publish"
+          elif npm publish --access public; then
+            echo "published $PKG@$VERSION"
           else
-            npm publish --access public
+            # A concurrent/staged publish surfaces as E409; the version is still (becoming) live.
+            for _ in $(seq 1 30); do
+              if npm view "$PKG@$VERSION" version >/dev/null 2>&1; then
+                echo "$PKG@$VERSION became visible after a publish conflict"
+                exit 0
+              fi
+              sleep 10
+            done
+            echo "npm publish failed and $PKG@$VERSION never became visible" && exit 1
           fi
       - name: Install mcp-publisher
         run: |
