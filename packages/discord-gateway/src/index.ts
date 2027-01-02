@@ -70,7 +70,8 @@ interface Payload {
 }
 
 /**
- * Gateway client for structural events only (channels, roles, scheduled events).
+ * Gateway client for structural events only (channels, roles, scheduled events, member
+ * joins/leaves when that intent is enabled, bans, threads and Nitro boost changes).
  * It identifies with heartbeats and jitter, resumes after transient drops, backs off on
  * failures and stops for good on fatal close codes. Raw payloads are never logged.
  */
@@ -90,6 +91,14 @@ export class GatewayClient {
   private heartbeatAcked = true;
   private stopped = true;
   private attempts = 0;
+  private startedAt: string | null = null;
+  private lastDispatchAt: string | null = null;
+  private reconnectCount = 0;
+  private lastHeartbeatSentAt: number | null = null;
+  private lastHeartbeatAckAt: number | null = null;
+  private lastPingMs: number | null = null;
+  /** Last known `premium_subscription_count` per guild, for boost-change detection. */
+  private boostCounts = new Map<string, number>();
 
   constructor(deps: GatewayDeps) {
     this.rest = deps.rest;
@@ -103,6 +112,29 @@ export class GatewayClient {
 
   get connected(): boolean {
     return this.socket !== null;
+  }
+
+  /** Structural health snapshot for the `/healthz` endpoint of the gateway worker. No secrets. */
+  healthSnapshot(): {
+    connected: boolean;
+    stopped: boolean;
+    shard: { id: number; count: number } | null;
+    reconnect_count: number;
+    ping_ms: number | null;
+    heartbeat_acked: boolean;
+    started_at: string | null;
+    last_dispatch_at: string | null;
+  } {
+    return {
+      connected: this.connected,
+      stopped: this.stopped,
+      shard: this.shard ?? null,
+      reconnect_count: this.reconnectCount,
+      ping_ms: this.lastPingMs,
+      heartbeat_acked: this.heartbeatAcked,
+      started_at: this.startedAt,
+      last_dispatch_at: this.lastDispatchAt,
+    };
   }
 
   /** Stops reconnecting and closes the socket. Resolves once the run loop has ended. */
@@ -121,6 +153,7 @@ export class GatewayClient {
 
   /** Connects and keeps the connection alive until `stop()` is called or a fatal close code arrives. */
   async start(): Promise<void> {
+    if (this.startedAt === null) this.startedAt = new Date().toISOString();
     this.stopped = false;
     while (!this.stopped) {
       try {
@@ -128,6 +161,7 @@ export class GatewayClient {
         this.attempts = 0;
       } catch (error) {
         this.attempts += 1;
+        this.reconnectCount += 1;
         this.logger.warn('gateway session failed', {
           attempt: this.attempts,
           error: error instanceof Error ? error.message : String(error),
@@ -196,6 +230,7 @@ export class GatewayClient {
       return;
     }
     this.heartbeatAcked = false;
+    this.lastHeartbeatSentAt = Date.now();
     try {
       socket.send(JSON.stringify({ op: 1, d: this.seq }));
     } catch {
@@ -275,6 +310,10 @@ export class GatewayClient {
         break;
       case 11:
         this.heartbeatAcked = true;
+        if (this.lastHeartbeatSentAt !== null) {
+          this.lastHeartbeatAckAt = Date.now();
+          this.lastPingMs = Math.max(0, this.lastHeartbeatAckAt - this.lastHeartbeatSentAt);
+        }
         break;
       case 0:
         this.dispatch(payload.t, data);
@@ -311,14 +350,35 @@ export class GatewayClient {
     }
     const guildId = data.guild_id;
     if (typeof guildId !== 'string') return;
+    this.lastDispatchAt = new Date().toISOString();
+    // Structural counters only: no message-content events are subscribed to, and no payload
+    // field beyond IDs, kinds and the boost count is read here.
     const kind = event?.startsWith('CHANNEL_')
       ? 'channel'
       : event?.startsWith('GUILD_ROLE_')
         ? 'role'
         : event?.startsWith('GUILD_SCHEDULED_EVENT_')
           ? 'scheduled_event'
-          : null;
-    if (kind) void this.analytics.recordGatewayEvent(guildId, kind);
+          : event === 'GUILD_MEMBER_ADD' || event === 'GUILD_MEMBER_REMOVE'
+            ? 'member'
+            : event === 'GUILD_BAN_ADD' || event === 'GUILD_BAN_REMOVE'
+              ? 'ban'
+              : event === 'THREAD_CREATE' || event === 'THREAD_DELETE'
+                ? 'thread'
+                : null;
+    if (kind) {
+      void this.analytics.recordGatewayEvent(guildId, kind);
+      return;
+    }
+    if (event === 'GUILD_UPDATE') {
+      // Count a Nitro boost change only when the subscription count actually moved; the
+      // gateway sends GUILD_UPDATE for many unrelated edits.
+      const boosts = Number(data.premium_subscription_count);
+      if (Number.isFinite(boosts) && this.boostCounts.get(guildId) !== boosts) {
+        this.boostCounts.set(guildId, boosts);
+        void this.analytics.recordGatewayEvent(guildId, 'boost');
+      }
+    }
   }
 
   private onClose(code: number, reason: string): void {

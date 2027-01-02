@@ -962,7 +962,7 @@ describe('npm and MCP Registry packaging', () => {
 
   it('publishes @shinzero/discord-mcp with a bin entry and shipped bundles', () => {
     expect(pkg.name).toBe('@shinzero/discord-mcp');
-    expect(pkg.version).toBe('0.4.1');
+    expect(pkg.version).toBe('0.5.0');
     expect(pkg.private).toBe(false);
     expect(pkg.bin['discord-mcp']).toBe('./bin/discord-mcp.js');
     expect(existsSync(path.join(root, 'bin', 'discord-mcp.js'))).toBe(true);

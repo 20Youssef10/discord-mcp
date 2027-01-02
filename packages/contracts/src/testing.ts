@@ -142,6 +142,8 @@ const REST_METHOD_NAMES = [
   'deleteInvite',
   'listChannelWebhooks',
   'listGuildWebhooks',
+  'createChannelWebhook',
+  'deleteWebhook',
   'listGuildEmojis',
   'listGuildStickers',
   'getGatewayBot',

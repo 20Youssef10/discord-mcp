@@ -293,14 +293,17 @@ export const readHandlers = [
       status: input.status,
       limit: input.limit,
     });
+    const filtered = input.channel_id
+      ? jobs.filter((job) => job.channelId === input.channel_id)
+      : jobs;
     return {
       guild_id: input.guild_id,
-      jobs: jobs.map((job) =>
+      jobs: filtered.map((job) =>
         input.compact
           ? { job_id: job.jobId, status: job.status, run_at: job.runAt }
           : toJobView(job),
       ),
-      count: jobs.length,
+      count: filtered.length,
     };
   }),
 

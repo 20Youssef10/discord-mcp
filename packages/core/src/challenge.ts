@@ -192,6 +192,12 @@ export function challengeDetail(
       );
       break;
     }
+    case 'discord_delete_webhook': {
+      warnings.push(
+        `This permanently deletes webhook ${args.webhook_id ?? '?'}; every integration or automation using its URL stops working immediately.`,
+      );
+      break;
+    }
     case 'discord_unban_member': {
       changes.push({ field: 'user_id', after: describeValue(args.user_id) });
       break;

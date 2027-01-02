@@ -184,6 +184,10 @@ export function permissionRequirement(
       return args.channel_id !== undefined
         ? channel(['MANAGE_WEBHOOKS'])
         : guild(['MANAGE_WEBHOOKS']);
+    case 'discord_create_webhook':
+      return channel(['MANAGE_WEBHOOKS']);
+    case 'discord_delete_webhook':
+      return guild(['MANAGE_WEBHOOKS']);
     case 'discord_create_scheduled_event':
       return guild([], [['CREATE_EVENTS'], ['MANAGE_EVENTS']]);
     case 'discord_edit_scheduled_event':

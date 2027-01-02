@@ -411,6 +411,12 @@ export interface DiscordRestPort {
   deleteInvite(code: string, reason?: string): Promise<void>;
   listChannelWebhooks(channelId: string): Promise<Record<string, unknown>[]>;
   listGuildWebhooks(guildId: string): Promise<Record<string, unknown>[]>;
+  createChannelWebhook(
+    channelId: string,
+    body: { name: string; avatar?: string },
+    reason?: string,
+  ): Promise<Record<string, unknown>>;
+  deleteWebhook(webhookId: string, reason?: string): Promise<void>;
   listGuildEmojis(guildId: string): Promise<Record<string, unknown>[]>;
   listGuildStickers(guildId: string): Promise<Record<string, unknown>[]>;
 

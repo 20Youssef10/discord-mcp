@@ -112,13 +112,24 @@ export class AnalyticsService {
     return this.add(guildId, `jobs_${event}`, 'app_interaction', 1);
   }
 
-  recordGatewayEvent(guildId: string, kind: 'channel' | 'role' | 'scheduled_event'): Promise<void> {
+  recordGatewayEvent(
+    guildId: string,
+    kind: 'channel' | 'role' | 'scheduled_event' | 'member' | 'ban' | 'thread' | 'boost',
+  ): Promise<void> {
     const metric =
       kind === 'channel'
         ? 'channel_events'
         : kind === 'role'
           ? 'role_events'
-          : 'scheduled_event_changes';
+          : kind === 'member'
+            ? 'member_events'
+            : kind === 'ban'
+              ? 'ban_events'
+              : kind === 'thread'
+                ? 'thread_events'
+                : kind === 'boost'
+                  ? 'boost_changes'
+                  : 'scheduled_event_changes';
     return this.add(guildId, metric, 'gateway_event', 1);
   }
 

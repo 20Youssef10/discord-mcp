@@ -40,7 +40,7 @@ import type {
 import { parsePermissionBits } from '@discord-mcp/contracts';
 
 export const DISCORD_API_BASE_URL = 'https://discord.com/api/v10';
-export const CLIENT_VERSION = '0.4.1';
+export const CLIENT_VERSION = '0.5.0';
 /** Discord requires `DiscordBot (url, version)`; the URL identifies the project. */
 export const USER_AGENT = `DiscordBot (https://github.com/20Youssef10/discord-mcp, ${CLIENT_VERSION})`;
 
@@ -1137,6 +1137,21 @@ export class DiscordRestClient implements DiscordRestPort {
 
   listGuildWebhooks(guildId: string): Promise<Record<string, unknown>[]> {
     return this.request<Record<string, unknown>[]>('GET', `/guilds/${guildId}/webhooks`);
+  }
+
+  createChannelWebhook(
+    channelId: string,
+    body: { name: string; avatar?: string },
+    reason?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>('POST', `/channels/${channelId}/webhooks`, {
+      body,
+      reason,
+    });
+  }
+
+  async deleteWebhook(webhookId: string, reason?: string): Promise<void> {
+    await this.request<undefined>('DELETE', `/webhooks/${webhookId}`, { reason });
   }
 
   listGuildEmojis(guildId: string): Promise<Record<string, unknown>[]> {

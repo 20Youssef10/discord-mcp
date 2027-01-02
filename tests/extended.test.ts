@@ -40,7 +40,7 @@ const NEW_TOOLS = [
 describe('extended catalog', () => {
   it('keeps the catalog consistent and lists every new tool', () => {
     expect(catalogIntegrity()).toEqual([]);
-    expect(TOOL_CATALOG.length).toBe(84);
+    expect(TOOL_CATALOG.length).toBe(86);
     for (const name of NEW_TOOLS) expect(CATALOG_TOOL_NAMES).toContain(name);
     for (const spec of TOOL_CATALOG) {
       for (const scope of spec.scopes) expect(MCP_SCOPES).toContain(scope);

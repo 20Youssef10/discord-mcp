@@ -1,4 +1,6 @@
 /** Gateway worker: structural events for analytics, due announcements, daily snapshots. */
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { createLogger } from '@discord-mcp/observability';
 import { GatewayClient, GATEWAY_INTENTS } from '@discord-mcp/discord-gateway';
 import { createContainer, loadConfig } from '@discord-mcp/runtime';
@@ -74,8 +76,32 @@ async function main(): Promise<void> {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
   logger.info('discord-mcp gateway worker starting', { intents });
+  // Optional loopback-visible health endpoint: GET /healthz reports connection state, shard,
+  // reconnect count, heartbeat ping and the last dispatch timestamp. No secrets, no payloads.
+  let healthServer: Server | null = null;
+  if (config.gatewayHealthPort !== undefined) {
+    healthServer = createServer((request, response) => {
+      if (request.url !== '/healthz') {
+        response.writeHead(404, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: { code: -32601, message: 'Not found' } }));
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(
+        JSON.stringify({ ok: true, service: 'discord-gateway', ...gateway.healthSnapshot() }),
+      );
+    });
+    healthServer.listen(config.gatewayHealthPort, '0.0.0.0', () => {
+      const address = healthServer?.address() as AddressInfo | null;
+      logger.info('gateway health endpoint listening', {
+        port: address?.port ?? config.gatewayHealthPort,
+      });
+    });
+    healthServer.unref();
+  }
   await gateway.start();
   clearInterval(timer);
+  healthServer?.close();
   await container.close();
 }
 

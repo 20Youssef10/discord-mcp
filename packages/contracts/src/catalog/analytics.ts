@@ -14,6 +14,10 @@ export const ANALYTICS_METRICS = [
   'channel_events',
   'role_events',
   'scheduled_event_changes',
+  'member_events',
+  'ban_events',
+  'thread_events',
+  'boost_changes',
   'approximate_member_count',
   'approximate_presence_count',
 ] as const;

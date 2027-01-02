@@ -360,6 +360,47 @@ export const listWebhooks = defineTool({
   }),
 });
 
+export const createWebhook = defineTool({
+  name: 'discord_create_webhook',
+  title: 'Create webhook',
+  description:
+    'Creates an incoming webhook in one channel. The webhook token is stripped from the output; ' +
+    'this server never stores or returns it. Opt-in behind DISCORD_ENABLE_WEBHOOKS.',
+  risk: 'write',
+  scopes: ['discord.webhooks.write'],
+  minProfile: 'admin',
+  requiresConfirmation: false,
+  featureFlag: 'webhooks',
+  input: z.object({
+    channel_id: ChannelId,
+    name: z.string().min(1).max(80).describe('Webhook display name (1-80 characters)'),
+    avatar: z.string().url().optional().describe('Avatar image URL for the webhook'),
+    reason: Reason,
+  }),
+  output: z.object({
+    webhook: z.record(z.string(), z.unknown()).describe('The created webhook without its token'),
+  }),
+});
+
+export const deleteWebhook = defineTool({
+  name: 'discord_delete_webhook',
+  title: 'Delete webhook',
+  description:
+    'Permanently deletes one webhook by ID. Requires a confirmation token; the confirmation ' +
+    'challenge names the webhook and its channel. Opt-in behind DISCORD_ENABLE_WEBHOOKS.',
+  risk: 'destructive',
+  scopes: ['discord.webhooks.write'],
+  minProfile: 'admin',
+  requiresConfirmation: true,
+  featureFlag: 'webhooks',
+  input: z.object({
+    webhook_id: Snowflake.describe('Webhook ID to delete'),
+    reason: Reason,
+    confirmation_token: ConfirmationToken,
+  }),
+  output: z.object({ webhook_id: z.string(), deleted: z.boolean() }),
+});
+
 export const listEmojis = defineTool({
   name: 'discord_list_emojis',
   title: 'List custom emojis',

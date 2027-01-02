@@ -46,7 +46,7 @@ const channel = (overrides: Partial<DiscordChannel> = {}): DiscordChannel =>
 
 describe('v0.4.0 catalog', () => {
   it('registers playbook, AutoMod and community tools with scopes and confirmation inputs', () => {
-    expect(CATALOG_TOOL_NAMES).toHaveLength(84);
+    expect(CATALOG_TOOL_NAMES).toHaveLength(86);
     for (const name of [
       'discord_run_playbook',
       'discord_list_automod_rules',

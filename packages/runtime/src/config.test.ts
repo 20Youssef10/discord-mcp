@@ -21,6 +21,14 @@ describe('loadConfig', () => {
     ).toBe(3_600_000);
   });
 
+  it('parses GATEWAY_HEALTH_PORT when valid and rejects junk', () => {
+    expect(loadConfig(baseEnv()).gatewayHealthPort).toBeUndefined();
+    expect(loadConfig(baseEnv({ GATEWAY_HEALTH_PORT: '9100' })).gatewayHealthPort).toBe(9100);
+    for (const value of ['0', '65536', 'abc', '8080.5']) {
+      expect(() => loadConfig(baseEnv({ GATEWAY_HEALTH_PORT: value }))).toThrow(ConfigError);
+    }
+  });
+
   it('parses retention days with the documented 90/365 defaults', () => {
     const defaults = loadConfig(baseEnv());
     expect(defaults.auditRetentionDays).toBe(90);

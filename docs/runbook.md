@@ -7,18 +7,20 @@
 | stdio server | a local MCP client runs `node apps/mcp-stdio/dist/index.js` | one operator, logs on stderr, stdout is the protocol |
 | HTTP server | `node apps/mcp-http/dist/index.js` | many callers, bearer auth, scheduler tick, daily snapshots |
 | HTTP one-shot | `node apps/mcp-http/dist/index.js --run-due-jobs` | process due announcements once and exit (cron, systemd timer) |
-| Gateway worker | `node apps/discord-gateway/dist/index.js` (`ENABLE_GATEWAY=true`) | structural events for analytics, scheduler tick, daily snapshots |
-| Docker Compose | `docker compose up -d` | HTTP server + optional Gateway worker over one shared SQLite volume (see `docker-compose.yml`) |
-| Policy CLI | `node scripts/policy-cli.mjs <db.sqlite> <command>` | inspect or update stored `guild_config` and `principal_policy` rows without SQL |
+| Gateway worker | `node apps/discord-gateway/dist/index.js` (`ENABLE_GATEWAY=true`) | structural events for analytics, scheduler tick, daily snapshots; set `GATEWAY_HEALTH_PORT` to also serve `GET /healthz` (connection state, shard, heartbeat ping, last dispatch, reconnects) |
+| Docker Compose | `docker compose up -d` | HTTP server + optional Gateway worker over one shared SQLite volume (see `docker-compose.yml`) || Policy CLI | `node scripts/policy-cli.mjs <db.sqlite> <command>` | inspect or update stored `guild_config` and `principal_policy` rows without SQL |
 | Init wizard | `npx -y @shinzero/discord-mcp init` | validate the bot token, pick guilds and write `.env` plus client configs |
 | Approval CLI | `node scripts/approval-cli.mjs <db.sqlite> <command>` | list/approve/reject queued destructive actions (`CONFIRMATION_MODE=queue`) |
 | Audit CLI | `node scripts/audit-verify.mjs <db.sqlite>` / `audit-export.mjs` | verify the audit hash chain; export rows as JSONL/CSV |
+| Analytics export | `node scripts/analytics-export.mjs <db.sqlite> --guild <id> [--from --to --metrics --source --format json|csv]` | export stored daily aggregates as JSON metric series or CSV rows |
+| Live smoke test | `DISCORD_BOT_TOKEN=... node scripts/smoke-live.mjs [--guild <id>] [--timeout <ms>]` | opt-in, read-only live checks: bot identity, allowlist reachability, latency, rate-limit headers |
 
 Run exactly one scheduler per storage file: either `HTTP_RUN_JOBS=true` in one HTTP process, or the one-shot command on a timer, or the Gateway worker. The claim query is transactional, so an overlap cannot post an announcement twice, but there is no reason to invite the contention.
 
 ## Health and metrics
 
 - `GET /healthz` on the HTTP port returns `{"ok":true,...}` without authentication. It proves the process answers; it does not prove the Discord token works.
+- `GET /healthz` on the Gateway worker's own port (set `GATEWAY_HEALTH_PORT`, e.g. `9101`) additionally reports gateway connection state, shard identity, heartbeat ping, the last dispatch timestamp and the reconnect count. It is unauthenticated, so keep the port private (firewall or reverse proxy) like any other health surface.
 - `GET /metrics` exposes Prometheus text (`http_requests_total`, job counters). When `MCP_AUTH_MODE` is `static` or `oidc`, `/metrics` requires a valid bearer token like `/mcp`; in `none` mode it is local-only on the loopback interface. Protect it at the proxy as well if desired.
 - A 401 from Discord appears as `DISCORD_AUTH_INVALID` on write calls, which abort before touching state because the bot identity could not be verified. Reads keep working. Regenerate the bot token, update the environment, restart. A Discord outage on the same path yields `DISCORD_API_UNAVAILABLE` instead.
 
@@ -82,6 +84,7 @@ Edit the tokens file and restart the HTTP process. Tokens are compared in consta
 | `CHANNEL_NOT_ALLOWED` | Channel allowlist set without the addressed channel, or without a follow's target channel | Add the channel or clear `DISCORD_ALLOWED_CHANNEL_IDS` |
 | `TOOL_DISABLED` | Profile ceiling below the tool's profile | Raise `DISCORD_DEFAULT_PROFILE` deliberately |
 | `FEATURE_DISABLED` | Moderation or member listing is off | `DISCORD_ENABLE_MODERATION=true` or `ENABLE_INTENT_GUILD_MEMBERS=true` |
+| `FEATURE_DISABLED` on webhook tools | Webhook reads/creates/deletes are opt-in | `DISCORD_ENABLE_WEBHOOKS=true` plus the `admin` profile; webhook tokens and token-bearing URLs are stripped from every output |
 | Messages come back without content | Message content intent off in the portal or in config | Enable `ENABLE_INTENT_MESSAGE_CONTENT` and the privileged intent in the developer portal |
 | `FEATURE_DISABLED` on DM tools | Direct messages are off by default | `DISCORD_ENABLE_DIRECT_MESSAGES=true` (admin profile still required) |
 | Bulk delete fails on Discord's side | Messages older than 14 days | Split the cleanup or delete messages one by one |

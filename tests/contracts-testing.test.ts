@@ -81,6 +81,8 @@ const REST_METHODS = [
   'deleteInvite',
   'listChannelWebhooks',
   'listGuildWebhooks',
+  'createChannelWebhook',
+  'deleteWebhook',
   'listGuildEmojis',
   'listGuildStickers',
   'getGatewayBot',
@@ -93,7 +95,7 @@ const exhaustiveness: Record<MissingMethods, never> = {};
 describe('createFakeRest', () => {
   it('stubs exactly the methods of DiscordRestPort', () => {
     expect(exhaustiveness).toEqual({});
-    expect(REST_METHODS).toHaveLength(77);
+    expect(REST_METHODS).toHaveLength(79);
     expect(Object.keys(createFakeRest()).sort()).toEqual([...REST_METHODS].sort());
   });
 

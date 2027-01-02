@@ -6,8 +6,10 @@ import {
   createForumPost,
   createInvite,
   createPoll,
+  createWebhook,
   deleteChannelPermission,
   deleteInvite,
+  deleteWebhook,
   editChannelPermissions,
   editMember,
   endPoll,
@@ -37,6 +39,7 @@ async function requireChannelPerms(
     | 'CREATE_INSTANT_INVITE'
     | 'SEND_MESSAGES'
     | 'CREATE_PUBLIC_THREADS'
+    | 'MANAGE_WEBHOOKS'
   )[],
 ) {
   assertBotIdentity(ctx.botUserId);
@@ -51,6 +54,15 @@ async function requireChannelPerms(
 
 const stripSecrets = (raw: Record<string, unknown>) => {
   const { token: _token, ...safe } = raw;
+  return safe;
+};
+
+/**
+ * Webhook records embed the webhook token in `url`; dropping `token` alone would leave the
+ * credential in the payload, so webhook outputs lose both fields.
+ */
+const stripWebhookSecrets = (raw: Record<string, unknown>) => {
+  const { token: _token, url: _url, ...safe } = stripSecrets(raw) as Record<string, unknown>;
   return safe;
 };
 
@@ -274,13 +286,28 @@ export const communityHandlers = [
     return { code: input.code, deleted: true };
   }),
 
+  defineHandler(createWebhook, async (input, ctx) => {
+    await requireChannelPerms(ctx, input.channel_id, ['MANAGE_WEBHOOKS']);
+    const webhook = await ctx.rest.createChannelWebhook(
+      input.channel_id,
+      { name: input.name, ...(input.avatar !== undefined ? { avatar: input.avatar } : {}) },
+      input.reason,
+    );
+    return { webhook: stripWebhookSecrets(webhook) };
+  }),
+
+  defineHandler(deleteWebhook, async (input, ctx) => {
+    await ctx.rest.deleteWebhook(input.webhook_id, input.reason);
+    return { webhook_id: input.webhook_id, deleted: true };
+  }),
+
   defineHandler(listWebhooks, async (input, ctx) => {
     const webhooks = input.channel_id
       ? await ctx.rest.listChannelWebhooks(input.channel_id)
       : await ctx.rest.listGuildWebhooks(input.guild_id ?? '');
     return {
       webhooks: webhooks.map((hook) => {
-        const safe = stripSecrets(hook);
+        const safe = stripWebhookSecrets(hook);
         return input.compact
           ? {
               id: String(safe.id ?? ''),

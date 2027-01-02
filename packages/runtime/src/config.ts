@@ -23,6 +23,8 @@ export interface Config {
   readonly guildMembers: boolean;
   readonly gateway: boolean;
   readonly gatewayShard?: { readonly id: number; readonly count: number };
+  /** Optional port for the gateway worker's own GET /healthz endpoint. */
+  readonly gatewayHealthPort?: number;
   readonly http: {
     readonly host: string;
     readonly port: number;
@@ -285,6 +287,18 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     }
   }
 
+  // Optional health endpoint for the gateway worker. Loopback default matches the HTTP app.
+  let gatewayHealthPort: number | undefined;
+  const gatewayHealthPortRaw = str('GATEWAY_HEALTH_PORT');
+  if (gatewayHealthPortRaw !== undefined) {
+    const parsed = Number(gatewayHealthPortRaw);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+      problems.push('GATEWAY_HEALTH_PORT must be an integer between 1 and 65535');
+    } else {
+      gatewayHealthPort = parsed;
+    }
+  }
+
   const config: Config = {
     nodeEnv: str('NODE_ENV', 'development') ?? 'development',
     botToken,
@@ -300,6 +314,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     guildMembers: bool('ENABLE_INTENT_GUILD_MEMBERS', false),
     gateway: bool('ENABLE_GATEWAY', false),
     ...(gatewayShard ? { gatewayShard } : {}),
+    ...(gatewayHealthPort !== undefined ? { gatewayHealthPort } : {}),
     massMentionMode: choice('DISCORD_MASS_MENTION_MODE', ['deny', 'allow'] as const, 'deny'),
     http: {
       host,

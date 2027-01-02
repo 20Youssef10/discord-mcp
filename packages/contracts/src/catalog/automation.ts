@@ -142,6 +142,7 @@ export const listAnnouncementJobs = defineTool({
   input: z.object({
     guild_id: GuildId,
     status: JobStatusSchema.optional().describe('Only jobs in this status'),
+    channel_id: ChannelId.optional().describe('Only jobs announcing into this channel'),
     limit: z.number().int().min(1).max(100).default(25),
     compact: CompactFlag,
   }),

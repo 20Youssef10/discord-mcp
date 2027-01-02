@@ -204,3 +204,29 @@ human might also want are one dry run away.
 - **Postgres is an adapter, not a new architecture.** The `pg`-based `PostgresStorage` implements
   the same `StoragePort` contracts and keeps ISO timestamps; `claimDue` uses `FOR UPDATE SKIP
   LOCKED` so one scheduler per storage file stays the rule across replicas.
+
+## 27. v0.5.0 webhook management, gateway telemetry and operator tooling
+
+- **Webhook credentials leave two fields, not one.** Discord embeds the webhook token inside
+  `url`, so webhook outputs (create, list, audit rows) drop both `token` and `url`. Create and
+  delete sit behind the same opt-in `DISCORD_ENABLE_WEBHOOKS` flag and admin profile as
+  `list_webhooks`; delete is destructive and follows the standard confirmation flow with a
+  warning that every integration using the webhook URL stops working immediately.
+- **Gateway telemetry stays structural.** New counters (member joins/leaves when the members
+  intent is enabled, ban/unban, thread create/delete, Nitro boost changes) follow the same
+  rule as the existing channel/role/event counters: only IDs, kinds and the boost count are
+  read, no message-content events are subscribed to, and boost changes are counted only when
+  `premium_subscription_count` actually moves (the gateway sends `GUILD_UPDATE` for many
+  unrelated edits).
+- **The gateway health endpoint exposes state, never payloads.** `GATEWAY_HEALTH_PORT` serves
+  `GET /healthz` with connection state, shard identity, heartbeat ping, last dispatch
+  timestamp and reconnect count; it is opt-in, binds like the HTTP app, and returns no
+  tokens or event data.
+- **Analytics export and the live smoke test are operator scripts, not capabilities.**
+  `scripts/analytics-export.mjs` reads stored daily aggregates through the storage adapter and
+  never talks to Discord; `scripts/smoke-live.mjs` is the only supported path to live API
+  checks, performs read-only GETs with the operator's token, prints no token, and is never
+  invoked by tests or CI.
+- **Job listing filters are additive.** `discord_list_announcement_jobs` gained an optional
+  `channel_id` filter on top of `status`; the executor-side policy check happens on the guild
+  as before, and the filter only narrows what the caller already had access to list.

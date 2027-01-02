@@ -9,7 +9,7 @@ Scope: a complete, working implementation of `discord-mcp-blueprint`, adjusted f
 
 Goals
 
-- Expose a curated Discord tool catalog (84 tools: 37 guild + 13 account-level/completion + 10 v0.2.0 + 4 v0.3.0 read + 20 v0.4.0 community/safety tools, 8 prompts, 2 static resources and 9 resource templates) over MCP through two transports: **stdio** (local) and **Streamable HTTP** (remote, self-hosted).
+- Expose a curated Discord tool catalog (86 tools: 37 guild + 13 account-level/completion + 10 v0.2.0 + 4 v0.3.0 read + 20 v0.4.0 community/safety + 2 v0.5.0 webhook tools, 8 prompts, 2 static resources and 9 resource templates) over MCP through two transports: **stdio** (local) and **Streamable HTTP** (remote, self-hosted).
 - Keep the business logic transport-independent: one tool registry, one policy engine, one set of ports.
 - Enforce the blueprint's authorization chain in the core, never only in the client UI.
 - Run unchanged on Linux, macOS and Windows, on Node 22.18+ / 24 LTS, under Docker, systemd, a VPS, any PaaS, a serverless function or as a child process of an IDE.
@@ -327,7 +327,7 @@ Announcement jobs follow the blueprint's lifecycle `Created → Validated → Pe
 The integration suite in `tests/` covers the hardening work directly: `security-identity`,
 `security-policy`, `security-handlers`, `security-resources`, `protocol`, `retention`, `tools-list`,
 `http-shutdown`, `origin-validation`, `mentions` and `v02-milestone` tests. Vitest reports 241
-passing tests across 36 files; a coverage run reports about 74% statements.
+passing tests across 37 files; a coverage run reports about 74% statements.
 
 Integration tests against a real guild need an operator-owned test guild and a bot token; they are provided as an opt-in script and were **not** run here.
 
@@ -375,7 +375,7 @@ Behaviour of the installed SDK was confirmed with a probe (schema conversion, er
 
 All eight phases are done, followed by the account-level tool extension, the hardening round and the
 v0.2.0 feature milestone below. Verified on Linux with Node v26.15.1: `npm run check` is green in
-all four stages (typecheck, lint, format check, 282/282 tests across 36 files), `npm run build`
+all four stages (typecheck, lint, format check, 299/299 tests across 37 files), `npm run build`
 bundles all three apps, and statement coverage is about 74%. See the README's `Verification`
 section and
 [Not verified here](#not-verified-here) for what could not be exercised without a real Discord
@@ -419,8 +419,8 @@ recorded in decisions 16-21; the observable changes are:
 - **Lifecycle.** Shutdown drains in-flight HTTP responses before closing storage, and the Gateway
   treats 4014 like the other 4010-4014 codes as fatal.
 
-Verification for this round is the 282 tests across 36 files reported above, including new
-security, protocol, retention, tools/list, shutdown and v0.3.0 suites.
+Verification for this round is the 299 tests across 37 files reported above, including new
+security, protocol, retention, tools/list, shutdown, v0.3.0, v0.4.0 and v0.5.0 suites.
 
 ## Post-delivery v0.2.0 feature milestone
 

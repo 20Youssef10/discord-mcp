@@ -58,10 +58,12 @@ services:
       start_period: 10s
       retries: 3
 
-  # Optional: structural analytics events (channel/role/event changes, boost tiers). Message
-  # content never passes through the Gateway worker. Run only when ENABLE_GATEWAY is wanted.
+  # Optional: structural analytics events (channel/role/event changes, member joins/leaves when
+  # the members intent is enabled, bans, threads, boost changes). Message content never passes
+  # through the Gateway worker. Run only when ENABLE_GATEWAY is wanted. Set GATEWAY_HEALTH_PORT
+  # to expose a GET /healthz endpoint with connection state and reconnect counts.
   discord-gateway:
-    image: discord-mcp:0.2.0
+    image: discord-mcp:0.5.0
     build: .
     restart: unless-stopped
     init: true

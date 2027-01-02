@@ -1,6 +1,6 @@
 # discord-mcp
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server for Discord communities: 84 tools, 8 prompts, 2 static resources and 9 resource templates for guilds, channels, messages, members, roles, moderation, scheduled events, audit logs, analytics, scheduled announcements and the bot account itself (identity, global user lookup, opt-in direct messages, leave guild, prune, bulk delete, reactions, crossposts). High-impact writes support `dry_run` previews, confirmation challenges carry human-readable diffs, and the package is runnable with `npx -y @shinzero/discord-mcp`.
+A [Model Context Protocol](https://modelcontextprotocol.io) server for Discord communities: 86 tools, 8 prompts, 2 static resources and 9 resource templates for guilds, channels, messages, members, roles, moderation, scheduled events, audit logs, analytics, scheduled announcements, community playbooks and the bot account itself (identity, global user lookup, opt-in direct messages, leave guild, prune, bulk delete, reactions, crossposts). High-impact writes support `dry_run` previews, confirmation challenges carry human-readable diffs, and the package is runnable with `npx -y @shinzero/discord-mcp`.
 
 It is platform neutral: standard Node.js (22.18 or newer), stdio or self-hosted Streamable HTTP, SQLite or in-memory storage, no vendor-specific runtime. It runs on Linux, macOS and Windows, bare metal, a container or any Node host.
 
@@ -11,7 +11,7 @@ It is platform neutral: standard Node.js (22.18 or newer), stdio or self-hosted 
 | Contracts | `packages/contracts` | Tool catalog (Zod schemas), permission bits, ports, error codes |
 | Adapters | `packages/discord-rest`, `packages/storage`, `packages/discord-gateway` | Discord REST v10 client, SQLite / memory storage, Gateway worker |
 | Domain | `packages/policy`, `packages/audit`, `packages/analytics`, `packages/automation` | Authorization chain, audit trail, daily metrics, scheduled announcements |
-| Core | `packages/core` | Tool executor, 50 handlers, resources, prompts, job runner |
+| Core | `packages/core` | Tool executor, 86 handlers, resources, prompts, job runner |
 | Transport | `packages/mcp`, `packages/runtime` | MCP server factory, HTTP pipeline, auth, configuration, composition root |
 | Apps | `apps/mcp-stdio`, `apps/mcp-http`, `apps/discord-gateway` | Entry points |
 
@@ -102,6 +102,7 @@ docker run -p 3000:3000 --env-file .env -v discord-mcp-data:/data \
 | `DISCORD_ENFORCE_GUILD_ALLOWLIST` | `true` | `false` disables the guild allowlist (only for a single trusted guild) |
 | `DISCORD_ENABLE_MODERATION` | `false` | Timeout, kick, ban, unban, prune |
 | `DISCORD_ENABLE_DIRECT_MESSAGES` | `false` | Direct-message tools (personal data; admin profile only) |
+| `DISCORD_ENABLE_WEBHOOKS` | `false` | Webhook tools (`list`, `create`, confirmed `delete`); webhook tokens/URLs are always stripped from output |
 | `DISCORD_MASS_MENTION_MODE` | `deny` | `allow` passes `@everyone` and mass mentions through |
 | `DISCORD_PERMISSION_CACHE_SECONDS` | `60` | Shared TTL for cached Discord reads (guilds, channels, roles and computed permissions) |
 | `MCP_HTTP_HOST` / `MCP_HTTP_PORT` / `MCP_HTTP_PATH` | `127.0.0.1` / `3000` / `/mcp` | HTTP bind address and endpoint (`0.0.0.0` in Docker; needs auth) |
@@ -114,13 +115,20 @@ docker run -p 3000:3000 --env-file .env -v discord-mcp-data:/data \
 | `MCP_OIDC_ISSUER` / `MCP_OIDC_JWKS_URI` / `MCP_OIDC_AUDIENCE` | unset | OIDC verification |
 | `MCP_LOCAL_PRINCIPAL_ID` | `local` | Principal id of the local operator |
 | `MCP_LOCAL_SCOPES` | `*` | Scopes of the local operator identity |
+| `MCP_QUOTA_WRITES_PER_MINUTE` / `MCP_QUOTA_DESTRUCTIVE_PER_HOUR` / `MCP_QUOTA_MESSAGES_PER_MINUTE` | `0` (off) | Per-principal execution quotas; `0` disables each cap |
+| `MCP_SANITIZE_UNTRUSTED_TEXT` | `false` | Strip zero-width/bidi characters from Discord-authored text fields |
+| `CONFIRMATION_MODE` | `inline` | `queue` turns destructive calls into pending approvals via `GET/POST /admin/approvals` and `scripts/approval-cli.mjs` |
 | `STORAGE_PATH` | empty | SQLite file; empty or `:memory:` keeps state in memory |
+| `STORAGE_POSTGRES_URL` | unset | Use the PostgreSQL adapter instead of SQLite (same `StoragePort`) |
 | `AUDIT_RETENTION_DAYS` / `ANALYTICS_RETENTION_DAYS` | `90` / `365` | Retention |
 | `ANALYTICS_DAILY_SNAPSHOT` | `true` | Record daily member/presence snapshots while a scheduler runs |
 | `CONFIRMATION_TTL_SECONDS` | `120` | Lifetime of a confirmation token (single use) |
 | `AUTOMATION_MAX_SCHEDULE_AHEAD_HOURS` | `720` | How far an announcement may be scheduled |
 | `AUTOMATION_POLL_INTERVAL_MS` | `1000` | Scheduler tick (retention runs hourly) |
+| `AUTOMATION_ALERT_WEBHOOK_URL` / `AUTOMATION_ALERT_WEBHOOK_SECRET` | unset | HTTPS callback for dead-letter jobs and destructive executions; payloads are HMAC-SHA256 signed |
 | `ENABLE_GATEWAY` | `false` | Required for the Gateway worker app |
+| `GATEWAY_SHARD_ID` / `GATEWAY_SHARD_COUNT` | unset | Gateway sharding; both must be set together (`0 <= id < count`, 1-16 shards) |
+| `GATEWAY_HEALTH_PORT` | unset | Optional `GET /healthz` endpoint for the Gateway worker (connection state, shard, ping, last dispatch, reconnects) |
 | `ENABLE_INTENT_MESSAGE_CONTENT` / `ENABLE_INTENT_GUILD_MEMBERS` | `false` | Privileged intents (also enabled in the developer portal; the Gateway worker only uses structural intents) |
 | `ENABLE_INTENT_GUILD_PRESENCES` | refused | The server does not use presence data |
 | `LOG_LEVEL` / `LOG_FORMAT` | `info` / `json` | Logs go to stderr only |
@@ -129,7 +137,7 @@ Unknown values, an empty token, `none` auth on a non-loopback host, static mode 
 
 ## Tools
 
-### Account-level and completion tools (13, on top of the 37 guild tools)
+### Account-level and completion tools (13, on top of the 73 guild tools)
 
 Account-level tools act on the bot account, not on a server, so the guild allowlist does not apply
 to them; MCP scopes, the profile ceiling and feature flags still do. Direct-message tools hold
@@ -160,7 +168,7 @@ touch the bot's own reactions.
 
 Read: `list_guilds`, `get_guild`, `get_guild_metrics`, `get_guild_overview` (composite bootstrap read), `get_audit_log`, `list_channels`, `get_channel`, `list_messages`, `get_message`, `get_member`, `list_members`, `list_roles`, `get_role`, `list_scheduled_events`, `get_activity_summary`, `get_growth_summary`, `list_announcement_jobs`, `list_active_threads`, `list_pinned_messages`.
 Community: `send_message`, `edit_message`, `delete_message`, `create_thread`, `pin_message`, `unpin_message`, `create_channel`, `edit_channel`, `delete_channel`, `create_scheduled_event`, `edit_scheduled_event`, `delete_scheduled_event`, `schedule_announcement`, `cancel_announcement_job`, `edit_announcement_job`, `retry_announcement_job`.
-Admin: `create_role`, `edit_role`, `assign_role`, `remove_role`, `timeout_member`, `kick_member`, `ban_member`, `unban_member`, `list_bans`, `get_ban`, `prune_preview`, `query_mcp_audit`.
+Admin: `create_role`, `edit_role`, `assign_role`, `remove_role`, `timeout_member`, `kick_member`, `ban_member`, `unban_member`, `list_bans`, `get_ban`, `prune_preview`, `query_mcp_audit`, `list_webhooks` / `create_webhook` / `delete_webhook` (behind `DISCORD_ENABLE_WEBHOOKS`).
 (All names carry the `discord_` prefix.) Every tool returns `{ ok, data | error, confirmation? }` and validates its output against a schema; text read from Discord is returned with an untrusted-content note.
 
 ### v0.2.0 additions: dry runs, rich challenges and self-service governance
@@ -234,6 +242,26 @@ flags, rate-limit health — no secrets) are new resources. Operators edit store
   (`anomalies` in `discord_get_activity_summary`). `MCP_SANITIZE_UNTRUSTED_TEXT=true` strips
   zero-width/bidi characters from Discord-authored text.
 
+### v0.5.0 additions: webhook management, gateway telemetry and operator tooling
+
+- **Webhook management:** `discord_create_webhook` and the confirmed
+  `discord_delete_webhook` join opt-in `discord_list_webhooks` behind
+  `DISCORD_ENABLE_WEBHOOKS=true` (admin profile, `discord.webhooks.write`). Webhook
+  `token` **and** the token-bearing `url` are always stripped from tool output and audit rows.
+- **Expanded gateway telemetry:** the Gateway worker now counts member joins/leaves (when the
+  members intent is enabled), ban/unban, thread create/delete and Nitro boost changes as
+  structural events. `discord_get_activity_summary` returns the new
+  `member_events`, `ban_events`, `thread_events` and `boost_changes` series.
+- **Gateway health endpoint:** set `GATEWAY_HEALTH_PORT` on the gateway worker to expose
+  `GET /healthz` with connection state, shard identity, heartbeat ping, last dispatch
+  timestamp and reconnect count — no secrets, no payloads.
+- **Operator tooling:** `scripts/analytics-export.mjs` exports stored analytics points as JSON
+  metric series or CSV rows for a guild and date range; `scripts/smoke-live.mjs` runs an
+  explicit, read-only smoke check against the live Discord API (bot identity, allowlist
+  reachability, latency and rate-limit headers — never invoked by tests or CI).
+- **Query ergonomics:** `discord_list_announcement_jobs` accepts an optional `channel_id`
+  filter on top of the existing `status` filter.
+
 ## Client compatibility
 
 The server speaks stdio and the MCP Streamable HTTP transport (spec 2026-07-28) through the
@@ -252,13 +280,13 @@ Beyond the wire protocol, for agent and client compatibility:
 - every result is JSON with `structuredContent` (the envelope: `ok`, then `data` or `error` with a
   stable code and a readable message), and tool failures are `isError` results rather than protocol
   errors, so agents can read them and recover;
-- `tools/list` is deterministic (sorted by name): 84 tools total, 27 visible at the default
+- `tools/list` is deterministic (sorted by name): 86 tools total, 27 visible at the default
   `read_only` profile, and clients can page the list;
 - prompts expose argument metadata, and resources are standard `discord://` templates.
 
 ## Verification
 
-This delivery was checked on Linux with Node v26.15.1 (engine floor: Node 22.18). `npm run check` is green in all four stages: the TypeScript compiler reports 0 errors, eslint reports 0 problems, Prettier finds no differences, and vitest passes 282 of 282 tests across 36 files (about 74% statement coverage), including the security, protocol, retention, tools/list, shutdown and v0.2.0/v0.3.0/v0.4.0 milestone suites. `npm run build` bundles all three apps with esbuild, and both transports answer smoke requests: stdio and HTTP both return `instructions` and list tools (27 at the default `read_only` profile), and HTTP serves `GET /healthz`, returns `401` for a wrong bearer token and completes `initialize` and `tools/list` with a static token. The `discord-mcp` bin launcher was exercised over stdio the same way, and `scripts/policy-cli.mjs` was driven against a throwaway SQLite database (set, get, list, delete, invalid-input paths), `discord-mcp init` was exercised non-interactively, and `scripts/check-openapi.mjs` validated all REST routes against Discord's official OpenAPI v10 snapshot. No request was sent to the live Discord API: the REST client is tested against a mock `fetch` and the executor against a fake REST port, so real rate limiting, permissions and intents are covered only as far as the documented behaviour goes.
+This delivery was checked on Linux with Node v26.15.1 (engine floor: Node 22.18). `npm run check` is green in all four stages: the TypeScript compiler reports 0 errors, eslint reports 0 problems, Prettier finds no differences, and vitest passes 299 of 299 tests across 37 files (about 74% statement coverage), including the security, protocol, retention, tools/list, shutdown and v0.2.0/v0.3.0/v0.4.0/v0.5.0 milestone suites. `npm run build` bundles all three apps with esbuild, and both transports answer smoke requests: stdio and HTTP both return `instructions` and list tools (27 at the default `read_only` profile), and HTTP serves `GET /healthz`, returns `401` for a wrong bearer token and completes `initialize` and `tools/list` with a static token. The `discord-mcp` bin launcher was exercised over stdio the same way, and `scripts/policy-cli.mjs` was driven against a throwaway SQLite database (set, get, list, delete, invalid-input paths), `discord-mcp init` was exercised non-interactively, `scripts/analytics-export.mjs` was exercised against a seeded SQLite database (JSON and CSV paths), `scripts/smoke-live.mjs` was exercised in its refusal and help modes, and `scripts/check-openapi.mjs` validated all REST routes against Discord's official OpenAPI v10 snapshot. No request was sent to the live Discord API by tests or CI: the REST client is tested against a mock `fetch` and the executor against a fake REST port, so real rate limiting, permissions and intents are covered only as far as the documented behaviour goes (the opt-in `scripts/smoke-live.mjs` is the one supported path to real API checks).
 
 Run `npm run check`. Individually: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`; `npm run build` and `npm run test:coverage` are separate. After building, `node apps/mcp-http/dist/index.js --run-due-jobs` applies pending migrations and processes due announcements once. `npm run storage:migrate` migrates a SQLite file without starting a server.
 
